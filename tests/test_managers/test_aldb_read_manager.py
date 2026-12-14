@@ -310,12 +310,16 @@ class TestAldbReadManager(unittest.TestCase):
         topic_items = [ack_topic_item, dir_nak_topic_item]
 
         send_topics(topic_items)
-        async with async_timeout.timeout(3):
-            try:
-                async for _ in mgr.async_read():
+        with self.assertLogs(aldb_read_manager.__name__, level="ERROR") as logs:
+            async with async_timeout.timeout(3):
+                try:
+                    async for _ in mgr.async_read():
+                        assert False
+                except asyncio.TimeoutError:
                     assert False
-            except asyncio.TimeoutError:
-                assert False
+
+        self.assertIn(str(address), logs.output[0])
+        self.assertIn("0xfd", logs.output[0])
 
     @async_case
     async def test_read_one_standard_direct_nak(self):
@@ -350,12 +354,16 @@ class TestAldbReadManager(unittest.TestCase):
 
         send_topics([ack_topic_item, dir_nak_topic_item])
 
-        async with async_timeout.timeout(3):
-            try:
-                async for _ in mgr.async_read(mem_addr=mem_addr, num_recs=1):
+        with self.assertLogs(aldb_read_manager.__name__, level="ERROR") as logs:
+            async with async_timeout.timeout(3):
+                try:
+                    async for _ in mgr.async_read(mem_addr=mem_addr, num_recs=1):
+                        assert False
+                except asyncio.TimeoutError:
                     assert False
-            except asyncio.TimeoutError:
-                assert False
+
+        self.assertIn(str(address), logs.output[0])
+        self.assertIn("0xfb", logs.output[0])
 
     @async_case
     async def test_read_one_peek_direct_nak(self):
@@ -394,16 +402,20 @@ class TestAldbReadManager(unittest.TestCase):
         )
         send_topics([ack_topic, nak_response_topic])
 
-        async with async_timeout.timeout(3):
-            try:
-                async for _ in mgr.async_read(
-                    mem_addr=record.mem_addr,
-                    num_recs=1,
-                    read_write_mode=ReadWriteMode.PEEK_POKE,
-                ):
+        with self.assertLogs(aldb_read_manager.__name__, level="ERROR") as logs:
+            async with async_timeout.timeout(3):
+                try:
+                    async for _ in mgr.async_read(
+                        mem_addr=record.mem_addr,
+                        num_recs=1,
+                        read_write_mode=ReadWriteMode.PEEK_POKE,
+                    ):
+                        assert False
+                except asyncio.TimeoutError:
                     assert False
-            except asyncio.TimeoutError:
-                assert False
+
+        self.assertIn(str(address), logs.output[0])
+        self.assertIn("0xff", logs.output[0])
 
     @async_case
     async def test_read_one_stops_on_records_for_other_addresses(self):
