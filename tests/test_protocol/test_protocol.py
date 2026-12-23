@@ -2,6 +2,7 @@
 
 import asyncio
 from binascii import unhexlify
+import time
 import unittest
 from unittest.mock import patch
 
@@ -210,3 +211,48 @@ class TestProtocol(unittest.TestCase):
             protocol.resume_writing()
             await asyncio.sleep(0.1)
             assert protocol.message_queue.empty()
+
+    @async_case
+    async def test_outbound_yields_after_all_link_broadcast(self):
+        """Outbound writes yield briefly after inbound All-Link Broadcast traffic."""
+        async with async_protocol_manager(auto_ack=False) as protocol:
+            await asyncio.sleep(0.15)
+            protocol.transport.write_wait = 0.08
+
+            # Drain any prior writes
+            while not protocol.write_queue.empty():
+                protocol.write_queue.get_nowait()
+
+            # Inbound ALL_LINK_BROADCAST (flags 0xC7 = ALL_LINK_BROADCAST, 3 hops)
+            broadcast = create_std_ext_msg(
+                Address("292403"), 0xC7, 0x13, 0x00, target=Address("000002")
+            )
+            t0 = time.monotonic()
+            protocol.data_received(broadcast)
+            protocol.write(unhexlify("026244d79c0f1300"))
+
+            await asyncio.wait_for(protocol.write_queue.get(), timeout=1.0)
+            elapsed = time.monotonic() - t0
+            assert elapsed >= 0.14
+
+    @async_case
+    async def test_outbound_does_not_yield_after_direct_message(self):
+        """Regular inbound Direct messages do not trigger broadcast yield delay."""
+        async with async_protocol_manager(auto_ack=False) as protocol:
+            await asyncio.sleep(0.15)
+            protocol.transport.write_wait = 0.1
+
+            while not protocol.write_queue.empty():
+                protocol.write_queue.get_nowait()
+
+            # Inbound DIRECT (flags 0x0F)
+            direct_msg = create_std_ext_msg(
+                Address("292403"), 0x0F, 0x13, 0x00, target=Address("711ad3")
+            )
+            t0 = time.monotonic()
+            protocol.data_received(direct_msg)
+            protocol.write(unhexlify("026244d79c0f1300"))
+
+            await asyncio.wait_for(protocol.write_queue.get(), timeout=1.0)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 0.12

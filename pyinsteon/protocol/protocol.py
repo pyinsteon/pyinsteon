@@ -4,10 +4,11 @@ import asyncio
 from enum import Enum
 import logging
 from queue import SimpleQueue
+import time
 from typing import Union
 
 from ..address import Address
-from ..constants import AckNak, MessageId
+from ..constants import AckNak, MessageFlagType, MessageId
 from ..managers.device_health import get_health
 from ..utils import log_error, publish_topic
 from .command_to_msg import register_command_handlers
@@ -19,6 +20,9 @@ _LOGGER = logging.getLogger(__name__)
 _LOGGER_PYINSTEON = logging.getLogger("pyinsteon")
 _LOGGER_MSG = logging.getLogger("pyinsteon.messages")
 MAX_RECONNECT_WAIT_TIME = 300
+BROADCAST_YIELD_MULTIPLIER = 2.0
+CLEANUP_YIELD_MULTIPLIER = 1.0
+MAX_BUS_YIELD_MULTIPLIER = 6.0
 
 
 def _get_addresses_in_msg(msg):
@@ -83,6 +87,7 @@ class Protocol(asyncio.Protocol):
         self._connect_method = connect_method
         self._writer_task = None
         self._writer_lock = asyncio.Lock()
+        self._bus_quiet_until = 0.0
         outbound_write_manager.protocol_write = self.write
         register_outbound_handlers()
         register_command_handlers()
@@ -135,6 +140,7 @@ class Protocol(asyncio.Protocol):
                 last_msg_nak.extend(bytes([0x15]))
                 msg, _ = create(last_msg_nak)
             if msg:
+                self._note_inbound_bus_activity(msg)
                 asyncio.create_task(_publish_message(msg))
                 msg = None
 
@@ -217,6 +223,47 @@ class Protocol(asyncio.Protocol):
         """
         self._message_queue.put_nowait((priority, msg))
 
+    def _note_inbound_bus_activity(self, msg):
+        """Defer outbound writes briefly after inbound broadcast/cleanup traffic.
+
+        When a controller sends an All-Link Broadcast, it immediately follows
+        with sequential All-Link Cleanup frames to each linked responder.
+        Yielding briefly prevents automation-triggered outbound commands from
+        colliding with in-flight cleanup traffic on the half-duplex bus.
+        """
+        if msg.message_id not in (
+            MessageId.STANDARD_RECEIVED,
+            MessageId.EXTENDED_RECEIVED,
+        ):
+            return
+        flags = getattr(msg, "flags", None)
+        if flags is None:
+            return
+        write_wait = getattr(self._transport, "write_wait", 0) if self._transport else 0
+        if write_wait <= 0:
+            return
+        if flags.message_type == MessageFlagType.ALL_LINK_BROADCAST:
+            delay = write_wait * BROADCAST_YIELD_MULTIPLIER
+        elif flags.message_type == MessageFlagType.ALL_LINK_CLEANUP:
+            delay = write_wait * CLEANUP_YIELD_MULTIPLIER
+        else:
+            return
+        self._bus_quiet_until = max(self._bus_quiet_until, time.monotonic() + delay)
+
+    async def _wait_for_quiet_bus(self):
+        """Wait for any active inbound broadcast/cleanup sequence to settle."""
+        write_wait = getattr(self._transport, "write_wait", 0) if self._transport else 0
+        if write_wait <= 0:
+            return
+        deadline = time.monotonic() + write_wait * MAX_BUS_YIELD_MULTIPLIER
+        while True:
+            now = time.monotonic()
+            target = min(self._bus_quiet_until, deadline)
+            remaining = target - now
+            if remaining <= 0:
+                return
+            await asyncio.sleep(remaining)
+
     async def _write_messages(self):
         """Write data to the transport."""
         await asyncio.sleep(0.1)
@@ -230,6 +277,9 @@ class Protocol(asyncio.Protocol):
                 while self._transport and not self._transport.is_closing():
                     _, msg = await self._message_queue.get()
                     if msg is None:
+                        return
+                    await self._wait_for_quiet_bus()
+                    if not self._transport or self._transport.is_closing():
                         return
                     _LOGGER_MSG.debug("TX: %s", repr(msg))
                     if (

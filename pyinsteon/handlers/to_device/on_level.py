@@ -17,9 +17,11 @@ class OnLevelCommand(DirectCommandHandlerBase):
         return self._group
 
     # pylint: disable=arguments-differ
-    async def async_send(self, on_level=0xFF):
+    async def async_send(self, on_level=0xFF, retries: int = 2):
         """Send the ON command async."""
-        return await super().async_send(on_level=on_level, group=self._group)
+        return await super().async_send(
+            on_level=on_level, group=self._group, retries=retries
+        )
 
     def _update_subscribers_on_direct_ack(
         self, cmd1, cmd2, target, user_data, hops_left
