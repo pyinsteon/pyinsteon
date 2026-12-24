@@ -1,4 +1,4 @@
-"""Dimmable Lighting Control Devices (CATEGORY 0x01)."""
+"""Base device for open/close responders."""
 
 from ..handlers.to_device.off import OffCommand
 from ..handlers.to_device.off_fast import OffFastCommand
@@ -15,7 +15,7 @@ from .open_close_controller_base import OpenCloseControllerBase
 
 
 class OpenCloseResponderBase(OpenCloseControllerBase):
-    """Variable Responder Base Device."""
+    """Open/Close Responder Base Device."""
 
     def open(self, open_level=0xFF, group=0, fast=False):
         """Open the device.
@@ -82,7 +82,7 @@ class OpenCloseResponderBase(OpenCloseControllerBase):
         status_type: int | None = None
         if state_group := self._groups.get(group):
             status_type = state_group.status_type
-        return await self._handlers[STATUS_COMMAND].async_send(group=status_type)
+        return await self._managers[STATUS_COMMAND].async_status(status_type)
 
     def _register_handlers_and_managers(self):
         super()._register_handlers_and_managers()
