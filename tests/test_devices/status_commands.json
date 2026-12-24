@@ -18,7 +18,8 @@
             "SensorsActuators",
             "DimmableLightingControl_LampLinc",
             "DimmableLightingControl_OutletLinc",
-            "SwitchedLightingControl_OutletLinc"
+            "SwitchedLightingControl_OutletLinc",
+            "WindowCovering"
         ],
         "groups": [
             null,
