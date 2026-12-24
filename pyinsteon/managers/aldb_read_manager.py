@@ -130,7 +130,8 @@ class ALDBReadManager:
             ]:
                 # When Checksum direct NAK, should we change the checksum method?
                 _LOGGER.error(
-                    "Device refused the ALDB Read command with error: %s (%r)",
+                    "Device %s refused the ALDB Read command with error: %s (%r)",
+                    self._address,
                     response,
                     response,
                 )
@@ -237,7 +238,8 @@ class ALDBReadManager:
             ]:
                 # When Checksum direct NAK, should we change the checksum method?
                 _LOGGER.error(
-                    "Device refused the ALDB Read command with error: %s (%r)",
+                    "Device %s refused the ALDB Read command with error: %s (%r)",
+                    self._address,
                     result,
                     result,
                 )
@@ -266,7 +268,8 @@ class ALDBReadManager:
             ]:
                 # When Checksum direct NAK, should we change the checksum method?
                 _LOGGER.error(
-                    "Device refused the ALDB Read command with error: %s (%r)",
+                    "Device %s refused the ALDB Read command with error: %s (%r)",
+                    self._address,
                     response,
                     response,
                 )
