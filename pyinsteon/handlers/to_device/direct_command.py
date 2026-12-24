@@ -41,6 +41,8 @@ class DirectCommandHandlerBase(OutboundHandlerBase):
                     break
             ack_response = await super().async_send(address=self._address, **kwargs)
             if ack_response != ResponseStatus.SUCCESS:
+                if response == ResponseStatus.DEVICE_UNRESPONSIVE:
+                    return response
                 return ResponseStatus.FAILURE
             try:
                 async with async_timeout.timeout(TIMEOUT + 0.1):

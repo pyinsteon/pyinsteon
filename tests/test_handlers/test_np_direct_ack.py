@@ -47,7 +47,7 @@ class TestNoDirectAck(unittest.TestCase):
         ]
         send_topics(topics)
         assert (
-            await self.handler.async_send(on_level=cmd2)
+            await self.handler.async_send(on_level=cmd2, retries=1)
             == ResponseStatus.DEVICE_UNRESPONSIVE
         )
         assert self._on_level is None
