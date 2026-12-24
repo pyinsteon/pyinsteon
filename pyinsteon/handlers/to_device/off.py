@@ -12,9 +12,9 @@ class OffCommand(DirectCommandHandlerBase):
         super().__init__(topic=OFF, address=address, group=group)
 
     # pylint: disable=arguments-differ
-    async def async_send(self, retries: int = 2):
+    async def async_send(self):
         """Send the OFF command async."""
-        return await super().async_send(group=self._group, retries=retries)
+        return await super().async_send(group=self._group)
 
     def _update_subscribers_on_direct_ack(
         self, cmd1, cmd2, target, user_data, hops_left

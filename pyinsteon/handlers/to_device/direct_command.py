@@ -29,38 +29,23 @@ class DirectCommandHandlerBase(OutboundHandlerBase):
         """Lock to manage the response between ACK and Direct ACK."""
         return self._response_lock
 
-    async def async_send(self, *, retries: int = 1, **kwargs):
-        """Send the command and wait for a direct ACK/NAK."""
-        attempts = max(1, retries)
-        response = ResponseStatus.FAILURE
-        for _ in range(attempts):
-            while not self._direct_response.empty():
-                try:
-                    self._direct_response.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-            ack_response = await super().async_send(address=self._address, **kwargs)
-            if ack_response != ResponseStatus.SUCCESS:
-                if response == ResponseStatus.DEVICE_UNRESPONSIVE:
-                    return response
-                return ResponseStatus.FAILURE
+    async def async_send(self, **kwargs):
+        """Send the command and wait for a direct_nak."""
+        ack_response = await super().async_send(address=self._address, **kwargs)
+        if ack_response == ResponseStatus.SUCCESS:
             try:
                 async with async_timeout.timeout(TIMEOUT + 0.1):
                     response = await self._message_response.get()
+                    if response != ResponseStatus.DEVICE_UNRESPONSIVE:
+                        # A response proves the device is alive but says nothing
+                        # about whether the operation will complete. Devices can
+                        # ACK every request and still never deliver data, so only
+                        # completed operations reset the failure count.
+                        get_health(self._address).heard()
+                    return response
             except asyncio.TimeoutError:
-                response = ResponseStatus.DEVICE_UNRESPONSIVE
-
-            if response == ResponseStatus.DEVICE_UNRESPONSIVE:
                 get_health(self._address).record_failure()
-                continue
-
-            # A response proves the device is alive but says nothing
-            # about whether the operation will complete. Devices can
-            # ACK every request and still never deliver data, so only
-            # completed operations reset the failure count.
-            get_health(self._address).heard()
-            return response
-        return response
+        return ResponseStatus.FAILURE
 
     @ack_handler
     async def async_handle_ack(self, cmd1, cmd2, user_data):
