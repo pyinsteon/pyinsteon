@@ -36,11 +36,12 @@ class DirectCommandHandlerBase(OutboundHandlerBase):
             try:
                 async with async_timeout.timeout(TIMEOUT + 0.1):
                     response = await self._message_response.get()
-                    # A response proves the device is alive but says nothing
-                    # about whether the operation will complete. Devices can
-                    # ACK every request and still never deliver data, so only
-                    # completed operations reset the failure count.
-                    get_health(self._address).heard()
+                    if response != ResponseStatus.DEVICE_UNRESPONSIVE:
+                        # A response proves the device is alive but says nothing
+                        # about whether the operation will complete. Devices can
+                        # ACK every request and still never deliver data, so only
+                        # completed operations reset the failure count.
+                        get_health(self._address).heard()
                     return response
             except asyncio.TimeoutError:
                 get_health(self._address).record_failure()

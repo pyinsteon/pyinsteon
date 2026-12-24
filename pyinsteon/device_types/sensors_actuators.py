@@ -314,17 +314,15 @@ class SensorsActuators_IOLink(Device):
         orig_relay = self._groups[RELAY_GROUP].value
 
         # Need to get status since we don't know if the on/off message was for the relay
-        # or the sensor. Get the sensor first since that is the most likely change.
-        await self.async_status(group=1)
+        # or the sensor, and with relay_on_sense_on both can change together.
+        await self.async_status(group=SENSOR_GROUP)
         if self._groups[SENSOR_GROUP].value != orig_sensor:
             if self._groups[SENSOR_GROUP].value:
                 self._events[SENSOR_GROUP][OPEN_EVENT].trigger(on_level=255)
             else:
                 self._events[SENSOR_GROUP][CLOSE_EVENT].trigger(on_level=0)
-            # Since we received a change on status type 1, we don't need to check status type 0
-            return
 
-        await self.async_status(group=0)
+        await self.async_status(group=RELAY_GROUP)
         if self._groups[RELAY_GROUP].value != orig_relay:
             if self._groups[RELAY_GROUP].value:
                 self._events[RELAY_GROUP][ON_EVENT].trigger(on_level=255)
