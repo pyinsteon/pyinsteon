@@ -51,6 +51,108 @@ ARG_TYPES = {
     "toggle_mode": ToggleMode,
 }
 DEFAULT_HUB_PORT = {1: 9761, 2: 25105}
+_REDACTED_SECRET = "********"
+# `do_connect` parameters in positional order. A token that contains "=" is a
+# keyword only when the name is one of these, so a password such as `pa=ss`
+# stays positional.
+_CONNECT_PARAMS = (
+    "device_or_host",
+    "username",
+    "hub_version",
+    "port",
+    "password",
+)
+_CONNECT_PASSWORD_SLOT = _CONNECT_PARAMS.index("password")
+
+
+def _token_spans(line):
+    """Return ``(start, end)`` spans of non-whitespace tokens in ``line``."""
+    spans = []
+    index = 0
+    length = len(line)
+    while index < length:
+        while index < length and line[index].isspace():
+            index += 1
+        if index >= length:
+            break
+        start = index
+        while index < length and not line[index].isspace():
+            index += 1
+        spans.append((start, index))
+    return spans
+
+
+def _redact_logged_line(cmd, line):
+    """Redact a connect password before the typed command is logged.
+
+    Walk argument tokens in order. The first ``--background`` and ``-b`` are
+    ignored, matching ``_parse_args``. A keyword whose name is a connect
+    parameter fills that parameter's slot. Any other token fills the next slot.
+    Naming a later parameter moves the next slot past the one it filled, so a
+    positional password after keywords is still the password slot. That token
+    through the end of the line becomes ``********``, or ``password=********``
+    when the token is ``password=``. Whitespace before the password is kept.
+
+    The command word is matched case-insensitively, including ``? connect``
+    (``cmd.Cmd`` rewrites ``?`` to ``help``). ``CONNECT`` does not run
+    ``do_connect``, but the typed line is still logged and is redacted. Lines
+    with no password, and other commands, are returned unchanged.
+    """
+    spans = _token_spans(line)
+    command = (cmd or "").lower()
+    if command == "connect":
+        arg_spans = spans[1:]
+    elif (
+        command == "help"
+        and len(spans) > 1
+        and line[spans[1][0] : spans[1][1]].lower() == "connect"
+    ):
+        arg_spans = spans[2:]
+    else:
+        return line
+
+    next_slot = 0
+    skipped_flags = set()
+    for start, end in arg_spans:
+        token = line[start:end]
+        if token in ("--background", "-b") and token not in skipped_flags:
+            skipped_flags.add(token)
+            continue
+        name, separator, _ = token.partition("=")
+        if separator and name in _CONNECT_PARAMS:
+            slot = _CONNECT_PARAMS.index(name)
+            if slot == _CONNECT_PASSWORD_SLOT:
+                return f"{line[:start]}{name}={_REDACTED_SECRET}"
+            # A later keyword means the next positional argument comes after it.
+            if slot >= next_slot:
+                next_slot = slot + 1
+            continue
+        if next_slot == _CONNECT_PASSWORD_SLOT:
+            return f"{line[:start]}{_REDACTED_SECRET}"
+        next_slot += 1
+    return line
+
+
+def _prepare_private_log_file(log_file):
+    """Create or tighten ``log_file`` so only the owner can read and write it.
+
+    POSIX honors the mode passed to ``os.open`` only when the file is created,
+    and the process umask can still leave an existing log world-readable.
+    ``fchmod`` sets ``0o600`` for both cases. Non-POSIX platforms, and any
+    permission error, keep the default logging behavior.
+    """
+    if os.name != "posix":
+        return
+    try:
+        descriptor = os.open(log_file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    except OSError:
+        return
+    try:
+        os.fchmod(descriptor, 0o600)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
 
 
 def validate_address(address, allow_all, match_device, log_stdout) -> List[Address]:
@@ -218,7 +320,7 @@ class ToolsBase(Cmd):
             return self.emptyline()
 
         cmd, all_args, line = self.parseline(line)
-        self._log_command(line)
+        self._log_command(_redact_logged_line(cmd, line))
 
         self.lastcmd = line
 
@@ -376,9 +478,10 @@ class ToolsBase(Cmd):
 
         root_logger = logging.getLogger()
         if not logging_mode:
-            for handler in root_logger.handlers:
+            for handler in list(root_logger.handlers):
                 if handler.get_name() == FILE_LOG_HANDLER:
                     root_logger.removeHandler(handler)
+                    handler.close()
             return
 
         if workdir:
@@ -388,6 +491,7 @@ class ToolsBase(Cmd):
             self.workdir = await self._get_workdir()
 
         log_file = os.path.join(self.workdir, LOG_FILE_NAME)
+        _prepare_private_log_file(log_file)
         file_formatter = logging.Formatter(
             "%(asctime)s [%(threadName)-12.12s] [%(levelname)-5.5s]  %(message)s"
         )
@@ -642,7 +746,8 @@ class ToolsBase(Cmd):
         if not self.username:
             return
 
-        self._log_command(f"Password in: {password}")
+        logged_password = _REDACTED_SECRET if password else password
+        self._log_command(f"Password in: {logged_password}")
         if not password:
             self._log_command("Need password")
             if hasattr(self.stdin, "not_tty"):
