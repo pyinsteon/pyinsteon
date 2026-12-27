@@ -8,12 +8,12 @@ from typing import List, Tuple
 from ..address import Address
 from ..constants import ALDBStatus, EngineVersion, ReadWriteMode, ResponseStatus
 from ..managers.aldb_write_manager import ALDBWriteException, ALDBWriteManager
-from ..managers.device_health import get_health
 from ..topics import ALDB_LINK_CHANGED, ALDB_STATUS_CHANGED, ENGINE_VERSION
 from ..utils import publish_topic, subscribe_topic, unsubscribe_topic
 from .aldb_record import ALDBRecord, new_aldb_record_from_existing
 
 _LOGGER = logging.getLogger(__name__)
+MAX_UNANSWERED_WRITES = 2
 HWM_RECORD = ALDBRecord(
     0x0000,
     controller=False,
@@ -50,6 +50,7 @@ class ALDBBase(ABC):
         self._read_manager = None
         self._write_manager = write_manager(self)
         self._dirty_records = {}
+        self._write_stopped = False
         self._load_lock = asyncio.Lock()
         subscribe_topic(self.update_version, f"{repr(self._address)}.{ENGINE_VERSION}")
 
@@ -128,6 +129,11 @@ class ALDBBase(ABC):
     def pending_changes(self):
         """Return pending changes."""
         return self._dirty_records
+
+    @property
+    def write_stopped(self) -> bool:
+        """Return True if the last write stopped because the device did not answer."""
+        return self._write_stopped
 
     @property
     def read_write_mode(self) -> ReadWriteMode:
@@ -302,6 +308,7 @@ class ALDBBase(ABC):
         device stops answering the remaining records are not sent. Records that
         are not written stay in `pending_changes`.
         """
+        self._write_stopped = False
         if self._status == ALDBStatus.LOADING:
             async with self._load_lock:
                 pass
@@ -317,7 +324,7 @@ class ALDBBase(ABC):
         # make sure to update existing records before adding new ones
         dirty_addrs = sorted(self._dirty_records, reverse=True)
         next_new_dirty = 0
-        unreachable = False
+        unanswered = 0
         for dirty_addr in dirty_addrs:
             try:
                 rec = self._dirty_records.pop(dirty_addr)
@@ -337,16 +344,16 @@ class ALDBBase(ABC):
                 rec_to_write.mem_addr
             ].is_exact_match(rec_to_write):
                 result = ResponseStatus.SUCCESS
-            elif not unreachable:
+            elif unanswered < MAX_UNANSWERED_WRITES:
                 try:
                     result = await self._write_manager.async_write(rec_to_write, force)
                 except ALDBWriteException:
                     result = ResponseStatus.FAILURE
-                # The first write is always sent, also when already in backoff
-                unreachable = (
-                    result == ResponseStatus.DEVICE_UNRESPONSIVE
-                    and not get_health(self._address).can_attempt_maintenance()
-                )
+                # Any answer, also a NAK, shows that the device is still there
+                if result == ResponseStatus.DEVICE_UNRESPONSIVE:
+                    unanswered += 1
+                else:
+                    unanswered = 0
 
             if result == ResponseStatus.DIRECT_NAK_PRE_NAK and self._read_manager:
                 async for test_rec in self._read_manager.async_read(
@@ -374,7 +381,8 @@ class ALDBBase(ABC):
                     failed[rec.mem_addr] = rec
 
         self._dirty_records = failed
-        if unreachable:
+        self._write_stopped = unanswered >= MAX_UNANSWERED_WRITES
+        if self._write_stopped:
             _LOGGER.warning(
                 "Stopped writing the ALDB of %s: device unreachable, %d records not written",
                 self._address,

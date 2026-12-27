@@ -260,11 +260,13 @@ class DeviceManager(SubscriberBase):
                 device_to_delete.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
             await device_to_delete.aldb.async_write()
 
-            for rec in device_to_delete.aldb.find(
-                target=self.modem.address, in_use=True, group=0
-            ):
-                device_to_delete.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
-            await device_to_delete.aldb.async_write()
+            # A second write would try a device that is gone all over again
+            if not device_to_delete.aldb.write_stopped:
+                for rec in device_to_delete.aldb.find(
+                    target=self.modem.address, in_use=True, group=0
+                ):
+                    device_to_delete.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
+                await device_to_delete.aldb.async_write()
 
         for rec in self.modem.aldb.find(target=address, in_use=True):
             self.modem.aldb.modify(mem_addr=rec.mem_addr, in_use=False)

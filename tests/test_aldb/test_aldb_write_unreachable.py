@@ -2,9 +2,10 @@
 
 # pylint: disable=protected-access
 from unittest import TestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from pyinsteon.aldb.aldb import ALDB
+from pyinsteon.aldb.aldb_base import MAX_UNANSWERED_WRITES
 from pyinsteon.aldb.aldb_record import ALDBRecord
 from pyinsteon.aldb.modem_aldb import ModemALDB
 from pyinsteon.constants import ALDBStatus, ReadWriteMode, ResponseStatus
@@ -12,12 +13,13 @@ from pyinsteon.device_types.hub import Hub
 from pyinsteon.managers.device_health import FAILURE_BURST, get_health
 from pyinsteon.managers.device_id_manager import DeviceId
 from pyinsteon.managers.device_manager import DeviceManager
+from pyinsteon.managers.link_manager import async_unlink_devices
 from pyinsteon.managers.utils import create_device
 
 from tests.utils import async_case, random_address
 
 TRIES = 5
-LINKS = 8
+LINKS = 10
 SUCCESS = ResponseStatus.SUCCESS
 NO_ANSWER = ResponseStatus.DEVICE_UNRESPONSIVE
 
@@ -56,6 +58,11 @@ def _setup_aldb(respond):
     return aldb, sent
 
 
+def _create_device():
+    """Return a dimmer with a random address."""
+    return create_device(DeviceId(random_address(), 0x01, 0x20, 0x41))
+
+
 def _remove_all(aldb):
     """Mark every record for deletion."""
     for rec in list(aldb.find(in_use=True)):
@@ -74,10 +81,10 @@ class TestWriteUnreachable(TestCase):
         with self.assertLogs("pyinsteon.aldb.aldb_base", "WARNING") as logs:
             assert await aldb.async_write() == (0, LINKS)
 
-        assert len(sent) == FAILURE_BURST * TRIES
+        assert len(sent) == MAX_UNANSWERED_WRITES * TRIES
+        assert aldb.write_stopped
         assert aldb.pending_changes == pending
         assert len(list(aldb.find(in_use=True))) == LINKS
-        assert not get_health(aldb.address).can_attempt_maintenance()
         assert str(aldb.address) in logs.output[0]
 
     @async_case
@@ -90,109 +97,81 @@ class TestWriteUnreachable(TestCase):
             aldb.add(group=1, target=target)
 
         assert await aldb.async_write() == (0, len(targets))
-        assert len(sent) == FAILURE_BURST * TRIES
+        assert len(sent) == MAX_UNANSWERED_WRITES * TRIES
         assert {rec.target for rec in aldb.pending_changes.values()} == targets
 
         sent = _answer(aldb, lambda _: SUCCESS)
         assert await aldb.async_write() == (len(targets), 0)
         assert len(set(sent)) == len(targets)
+        assert not aldb.write_stopped
 
     @async_case
-    async def test_write_during_backoff_gets_a_full_try(self):
-        """A write in backoff is tried in full, but only the first one."""
-        for force in (False, True):
-            aldb, sent = _setup_aldb(lambda _: NO_ANSWER)
-            for _ in range(FAILURE_BURST):
-                get_health(aldb.address).record_failure()
-
-            assert await aldb.async_write(force=force) == (0, LINKS)
-            assert sent == [0x0FFF] * TRIES
-
-    @async_case
-    async def test_device_back_during_backoff(self):
-        """A device in backoff that answers gets every write.
-
-        An acknowledged write does not end the backoff.
-        """
-        aldb, sent = _setup_aldb(lambda _: SUCCESS)
-        for _ in range(FAILURE_BURST):
-            get_health(aldb.address).record_failure()
-
-        assert await aldb.async_write() == (LINKS, 0)
-        assert len(sent) == LINKS
-        assert not get_health(aldb.address).can_attempt_maintenance()
-
-    @async_case
-    async def test_slow_device_is_not_a_failure(self):
-        """A device that answers only the last try gets every write."""
-        tries = {}
-
-        def respond(mem_addr):
-            tries[mem_addr] = tries.get(mem_addr, 0) + 1
-            return SUCCESS if tries[mem_addr] == TRIES else NO_ANSWER
-
-        aldb, _ = _setup_aldb(respond)
-        assert await aldb.async_write() == (LINKS, 0)
+    async def test_writes_leave_the_health_tracker_alone(self):
+        """Unanswered writes are not counted as failures of the device."""
+        aldb, _ = _setup_aldb(lambda _: NO_ANSWER)
+        await aldb.async_write()
         assert get_health(aldb.address).consecutive_failures == 0
 
     @async_case
-    async def test_one_missed_write_does_not_stop_the_rest(self):
-        """The records after a missed one are still written."""
+    async def test_old_failures_do_not_end_a_write(self):
+        """One missed record does not stop a device that failed before."""
         aldb, _ = _setup_aldb(lambda addr: NO_ANSWER if addr == 0x0FFF else SUCCESS)
+        for _ in range(FAILURE_BURST - 1):
+            get_health(aldb.address).record_failure()
+
         assert await aldb.async_write() == (LINKS - 1, 1)
         assert list(aldb.pending_changes) == [0x0FFF]
-        assert get_health(aldb.address).consecutive_failures == 1
+        assert not aldb.write_stopped
 
     @async_case
-    async def test_refused_write_is_not_a_silent_device(self):
-        """A device that refuses writes, or a modem that does, is not blamed."""
+    async def test_an_answer_resets_the_count(self):
+        """Only records missed in a row stop the write."""
+        late = [NO_ANSWER] * (TRIES - 1) + [SUCCESS]
+        refused = [ResponseStatus.DIRECT_NAK_ALDB] + [NO_ANSWER] * (TRIES - 1)
+        missed = [NO_ANSWER] * TRIES * (MAX_UNANSWERED_WRITES - 1)
+        for mode in (ReadWriteMode.STANDARD, ReadWriteMode.PEEK_POKE):
+            for answer in (late, refused):
+                with self.subTest(mode=mode, answer=answer):
+                    aldb, _ = _setup_aldb(None)
+                    aldb.read_write_mode = mode
+                    # A record takes one write message, or eight pokes
+                    if mode == ReadWriteMode.PEEK_POKE and answer is late:
+                        answer = late * 8
+                    pattern = missed + answer
+                    send = AsyncMock(side_effect=pattern * LINKS)
+                    aldb._write_manager._write_handler.async_send = send
+                    aldb._write_manager._poke_manager = AsyncMock(async_poke=send)
+
+                    await aldb.async_write()
+                    rounds = LINKS // MAX_UNANSWERED_WRITES
+                    assert send.await_count == rounds * len(pattern)
+                    assert not aldb.write_stopped
+
+    @async_case
+    async def test_refused_writes_do_not_stop(self):
+        """A device that refuses writes, or a modem that does, is not silent."""
         for response in (ResponseStatus.DIRECT_NAK_ALDB, ResponseStatus.FAILURE):
             aldb, sent = _setup_aldb(lambda _, response=response: response)
             assert await aldb.async_write() == (0, LINKS)
             assert len(sent) == LINKS * TRIES
-            assert get_health(aldb.address).consecutive_failures == 0
-
-    @async_case
-    async def test_one_answered_try_is_not_a_silent_device(self):
-        """One answer among the tries is enough, whichever try it is."""
-        for mode in (ReadWriteMode.STANDARD, ReadWriteMode.PEEK_POKE):
-            for answered in (0, TRIES - 1):
-                with self.subTest(mode=mode, answered=answered):
-                    tries = [NO_ANSWER] * TRIES
-                    tries[answered] = ResponseStatus.DIRECT_NAK_ALDB
-                    send = AsyncMock(side_effect=tries * LINKS)
-                    aldb, _ = _setup_aldb(None)
-                    aldb.read_write_mode = mode
-                    aldb._write_manager._write_handler.async_send = send
-                    aldb._write_manager._poke_manager = AsyncMock(async_poke=send)
-                    health = get_health(aldb.address)
-                    for _ in range(FAILURE_BURST):
-                        health.record_failure()
-
-                    assert await aldb.async_write() == (0, LINKS)
-                    # Every record was tried, also in backoff
-                    assert send.await_count == LINKS * TRIES
-                    assert health.consecutive_failures == FAILURE_BURST
 
     @async_case
     async def test_peek_poke_device(self):
         """Writes with poke commands stop in the same way."""
-        aldb, _ = _setup_aldb(lambda _: NO_ANSWER)
+        aldb, _ = _setup_aldb(None)
         aldb.read_write_mode = ReadWriteMode.PEEK_POKE
         poke = AsyncMock(return_value=NO_ANSWER)
         aldb._write_manager._poke_manager = AsyncMock(async_poke=poke)
 
         assert await aldb.async_write() == (0, LINKS)
-        assert poke.await_count == FAILURE_BURST * TRIES
+        assert poke.await_count == MAX_UNANSWERED_WRITES * TRIES
 
     @async_case
     async def test_modem_writes_never_stop(self):
-        """The modem's own writes do not use the backoff."""
+        """The modem's own failed writes do not stop the rest."""
         aldb = ModemALDB(random_address())
         aldb.read_write_mode = ReadWriteMode.EEPROM
         aldb.load_saved_records(ALDBStatus.LOADED, _records(random_address(), 0x1FFF))
-        for _ in range(FAILURE_BURST):
-            get_health(aldb.address).record_failure()
         aldb._write_manager.async_write = AsyncMock(return_value=ResponseStatus.FAILURE)
         _remove_all(aldb)
 
@@ -203,28 +182,123 @@ class TestWriteUnreachable(TestCase):
 class TestRemoveUnreachableDevice(TestCase):
     """Test removing a device that does not answer."""
 
-    @async_case
-    async def test_modem_links_are_removed(self):
-        """The modem's links are removed after a bounded number of writes."""
+    def _setup(self, respond):
+        """Return a manager, a device linked with its modem and the sent writes."""
         manager = DeviceManager()
         manager.modem = Hub(random_address(), 0x03, 0x33, 0xA5)
-        device = create_device(DeviceId(random_address(), 0x01, 0x20, 0x41))
+        device = _create_device()
         manager[device.address] = device
-
         device.aldb.load_saved_records(
             ALDBStatus.LOADED, _records(manager.modem.address)
         )
-        sent = _answer(device.aldb, lambda _: NO_ANSWER)
-
         modem_aldb = manager.modem.aldb
         modem_aldb.read_write_mode = ReadWriteMode.EEPROM
         modem_aldb.load_saved_records(
             ALDBStatus.LOADED, _records(device.address, 0x1FFF)
         )
         modem_aldb._write_manager.async_write = AsyncMock(return_value=SUCCESS)
+        return manager, device, _answer(device.aldb, respond)
+
+    @async_case
+    async def test_modem_links_are_removed(self):
+        """A silent device is tried once, then the modem's links are removed."""
+        manager, device, sent = self._setup(lambda _: NO_ANSWER)
 
         assert await manager.async_remove_device(device.address) == LINKS
-        # The second pass, for group 0, adds one more write
-        assert len(sent) == (FAILURE_BURST + 1) * TRIES
-        assert not list(modem_aldb.find(target=device.address, in_use=True))
+        assert len(sent) == MAX_UNANSWERED_WRITES * TRIES
+        assert not list(manager.modem.aldb.find(target=device.address, in_use=True))
+
+    @async_case
+    async def test_group_0_goes_last(self):
+        """A device that answers also loses its group 0 link, after the others."""
+        manager, device, sent = self._setup(lambda _: SUCCESS)
+
+        assert await manager.async_remove_device(device.address) == LINKS
+        assert len(sent) == LINKS
+        assert sent[-1] == 0x0FFF
+
+    @async_case
+    async def test_pair_again_after_removal(self):
+        """A device that is paired again loads its links and gets the default ones."""
+        manager, device, _ = self._setup(lambda _: NO_ANSWER)
+        await manager.async_remove_device(device.address)
+
+        device = create_device(DeviceId(device.address, 0x01, 0x20, 0x41))
+        manager[device.address] = device
+        sent = _answer(device.aldb, lambda _: SUCCESS)
+        hwm = ALDBRecord(
+            0x0FFF, False, 0, "000000", 0, 0, 0, in_use=False, high_water_mark=True
+        )
+
+        async def async_read(*args, **kwargs):
+            yield hwm
+
+        device.aldb._read_manager.async_read = async_read
+
+        with patch("pyinsteon.devices", manager):
+            assert await device.async_add_default_links() == SUCCESS
+        assert device.aldb.is_loaded
+        assert len(sent) == len(device.default_links)
+
+
+class TestUnlinkDevices(TestCase):
+    """Test removing the links to another device."""
+
+    def _setup(self, respond):
+        """Return a device, the address it is linked to and the sent writes."""
+        device, target = _create_device(), random_address()
+        device.aldb.load_saved_records(ALDBStatus.LOADED, _records(target))
+        return device, target, _answer(device.aldb, respond)
+
+    @async_case
+    async def test_silent_device(self):
+        """All links are tried in one write, which stops early."""
+        device, target, sent = self._setup(lambda _: NO_ANSWER)
+        result = await async_unlink_devices(device, target)
+        assert result == ResponseStatus.FAILURE
+        assert len(sent) == MAX_UNANSWERED_WRITES * TRIES
         assert len(device.aldb.pending_changes) == LINKS
+
+    @async_case
+    async def test_answering_device(self):
+        """Every link is removed with one message each."""
+        device, target, sent = self._setup(lambda _: SUCCESS)
+        assert await async_unlink_devices(device, target) == SUCCESS
+        assert len(sent) == LINKS
+        assert not list(device.aldb.find(target=target, in_use=True))
+
+    @async_case
+    async def test_one_missed_link_is_reported(self):
+        """A link that is not removed makes the result a failure."""
+        device, target, _ = self._setup(
+            lambda addr: NO_ANSWER if addr == 0x0FFF else SUCCESS
+        )
+        result = await async_unlink_devices(device, target)
+        assert result == ResponseStatus.FAILURE
+        assert list(device.aldb.pending_changes) == [0x0FFF]
+
+    @async_case
+    async def test_no_matching_links(self):
+        """Without a matching link nothing is written, also no older change."""
+        device, _, sent = self._setup(lambda _: SUCCESS)
+        device.aldb.remove(0x0FFF)
+        assert await async_unlink_devices(device, random_address()) == SUCCESS
+        assert not sent
+        assert list(device.aldb.pending_changes) == [0x0FFF]
+
+    @async_case
+    async def test_unlink_from_the_modem(self):
+        """Both sides are written, also with several links in the modem."""
+        device, _, sent = self._setup(lambda _: SUCCESS)
+        modem = Hub(random_address(), 0x03, 0x33, 0xA5)
+        device.aldb.load_saved_records(ALDBStatus.LOADED, _records(modem.address))
+        modem.aldb.read_write_mode = ReadWriteMode.EEPROM
+        modem.aldb.load_saved_records(
+            ALDBStatus.LOADED, _records(device.address, 0x1FFF)
+        )
+        write = AsyncMock(return_value=SUCCESS)
+        modem.aldb._write_manager.async_write = write
+
+        assert await async_unlink_devices(device, modem) == SUCCESS
+        assert len(sent) == LINKS
+        assert write.await_count == LINKS

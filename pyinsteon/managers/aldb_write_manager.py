@@ -6,7 +6,6 @@ from typing import Tuple
 from ..aldb.aldb_record import ALDBRecord
 from ..constants import ReadWriteMode, ResponseStatus
 from ..handlers.to_device.write_aldb import WriteALDBCommandHandler
-from ..managers.device_health import get_health
 from ..managers.peek_poke_manager import get_peek_poke_manager
 
 
@@ -44,13 +43,8 @@ class ALDBWriteManager:
             )
 
         if self._aldb.read_write_mode == ReadWriteMode.PEEK_POKE:
-            result = await self._poke_record(record)
-        else:
-            result = await self._write_standard(record=record)
-        if result == ResponseStatus.DEVICE_UNRESPONSIVE:
-            # No try was answered; a single timeout is not a failure
-            get_health(self._address).record_failure()
-        return result
+            return await self._poke_record(record)
+        return await self._write_standard(record=record)
 
     async def _write_standard(self, record: ALDBRecord):
         """Write a record using standard method."""
