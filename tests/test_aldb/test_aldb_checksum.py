@@ -11,6 +11,7 @@ from pyinsteon.constants import ALDBStatus, EngineVersion, ResponseStatus
 from pyinsteon.data_types.user_data import UserData
 from pyinsteon.managers import aldb_read_manager
 from pyinsteon.managers.aldb_read_manager import RETRIES_ALL_MAX, RETRIES_ONE_MAX
+from pyinsteon.managers.device_health import get_health
 from pyinsteon.topics import ENGINE_VERSION, EXTENDED_READ_WRITE_ALDB
 from pyinsteon.utils import publish_topic
 
@@ -40,7 +41,8 @@ class FakeDevice:
     """Answer the read requests of an ALDB with scripted replies.
 
     `garbled` maps a memory address to the bad replies the device gives for it
-    before it gives the right one. With `always_garbled` no reply is ever right.
+    before it gives the right one, None if a reply never arrives. With
+    `always_garbled` no reply is ever right.
     """
 
     def __init__(self, aldb, num_recs=4, garbled=None, always_garbled=False):
@@ -68,6 +70,8 @@ class FakeDevice:
                 user_data = _garble(user_data, d14=user_data["d14"] ^ 0x55)
             elif self._garbled.get(addr):
                 user_data = self._garbled[addr].pop(0)
+                if user_data is None:
+                    continue
             pub.sendMessage(
                 self._topic,
                 cmd1=0x2F,
@@ -100,6 +104,58 @@ class TestAldbChecksum(unittest.TestCase):
         FakeDevice(aldb, garbled={0x0FEF: [bad, bad]})
         assert await aldb.async_load() == ALDBStatus.LOADED
         assert _groups(aldb) == [1, 2, 3, 4, 0]
+
+    @async_case
+    async def test_only_the_dropped_records_are_read_again(self):
+        """Dropped records do not cause a second read of the whole ALDB."""
+        for addrs in ([0x0FEF], [0x0FE7], [0x0FF7, 0x0FEF], [0x0FF7, 0x0FE7]):
+            with self.subTest(addrs=[f"{addr:04X}" for addr in addrs]):
+                aldb = ALDB(random_address(), version=EngineVersion.I2CS)
+                bad = {addr: [_garble(_reply(addr), d7=0x0F)] for addr in addrs}
+                device = FakeDevice(aldb, garbled=bad)
+                assert await aldb.async_load() == ALDBStatus.LOADED
+                assert _groups(aldb) == [1, 2, 3, 4, 0]
+                assert device.requests == [(0, 1), (0, 0)] + [
+                    (addr, 1) for addr in addrs
+                ]
+                assert get_health(aldb.address).consecutive_failures == 0
+
+    @async_case
+    async def test_dropped_record_and_high_water_mark(self):
+        """Without a high water mark the read goes on from the last record."""
+        aldb = ALDB(random_address(), version=EngineVersion.I2CS)
+        bad = {
+            0x0FEF: [_garble(_reply(0x0FEF), d7=0x0F)],
+            0x0FDF: [_garble(_reply(0x0FDF, HWM), d6=IN_USE)],
+        }
+        device = FakeDevice(aldb, garbled=bad)
+        assert await aldb.async_load() == ALDBStatus.LOADED
+        assert _groups(aldb) == [1, 2, 3, 4, 0]
+        assert device.requests == [(0, 1), (0, 0), (0x0FE7, 0), (0x0FEF, 1)]
+
+    @async_case
+    async def test_record_that_stays_garbled_leaves_the_aldb_partial(self):
+        """An ALDB with a missing link is never complete."""
+        aldb = ALDB(random_address(), version=EngineVersion.I2CS)
+        bad = _garble(_reply(0x0FEF, group=3), d7=0x0F)
+        device = FakeDevice(aldb, garbled={0x0FEF: [bad] * 99})
+        with self.assertLogs(aldb_read_manager.__name__, "WARNING") as logs:
+            assert await aldb.async_load() == ALDBStatus.PARTIAL
+        assert _groups(aldb) == [1, 2, 4, 0]
+        assert device.requests == [(0, 1), (0, 0)] + [(0x0FEF, 1)] * RETRIES_ONE_MAX
+        assert len(logs.output) == 1
+        assert get_health(aldb.address).consecutive_failures == 1
+
+    @async_case
+    async def test_record_that_never_arrived_reads_the_list_again(self):
+        """Without a wrong checksum a missing record is handled as before."""
+        for version in (EngineVersion.I2, EngineVersion.I2CS):
+            with self.subTest(version=version):
+                aldb = ALDB(random_address(), version=version)
+                device = FakeDevice(aldb, garbled={0x0FEF: [None]})
+                assert await aldb.async_load() == ALDBStatus.LOADED
+                assert _groups(aldb) == [1, 2, 3, 4, 0]
+                assert device.requests == [(0, 1), (0, 0), (0, 0)]
 
     @async_case
     async def test_garbled_high_water_mark_does_not_end_the_aldb(self):
@@ -193,6 +249,7 @@ class TestAldbChecksum(unittest.TestCase):
         assert (
             device.requests == [(0, 1)] * RETRIES_ONE_MAX + [(0, 0)] * RETRIES_ALL_MAX
         )
+        assert not get_health(aldb.address).can_attempt_maintenance()
         assert len(logs.output) == 2
         for line in logs.output:
             assert str(aldb.address) in line

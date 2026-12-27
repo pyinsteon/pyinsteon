@@ -320,6 +320,10 @@ class ALDBReadManager:
                             mem_addr = record.mem_addr
                         yield record
                         await asyncio.sleep(0.05)
+                        if record.is_high_water_mark and self._bad_checksums:
+                            # The load reads what is missing one by one
+                            _LOGGER.debug("_read_all completed")
+                            return
             except asyncio.TimeoutError:
                 retries -= 1
                 get_health(self._address).record_failure()
