@@ -2,7 +2,7 @@
 
 # pylint: disable=protected-access
 from unittest import TestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from pyinsteon.aldb.aldb import ALDB
 from pyinsteon.aldb.aldb_base import MAX_UNANSWERED_WRITES
@@ -70,6 +70,7 @@ def _remove_all(aldb):
         aldb.remove(rec.mem_addr)
 
 
+@patch("pyinsteon.aldb.modem_aldb.ImReadManager", Mock())
 class TestWriteUnreachable(TestCase):
     """Test ALDB writes to a device that does not answer."""
 
@@ -176,6 +177,7 @@ class TestWriteUnreachable(TestCase):
         assert aldb._write_manager.async_write.await_count == LINKS
 
 
+@patch("pyinsteon.aldb.modem_aldb.ImReadManager", Mock())
 class TestRemoveUnreachableDevice(TestCase):
     """Test removing a device that does not answer."""
 
@@ -263,6 +265,7 @@ class TestRemoveUnreachableDevice(TestCase):
         assert len(sent) == len(device.default_links)
 
 
+@patch("pyinsteon.aldb.modem_aldb.ImReadManager", Mock())
 class TestUnlinkDevices(TestCase):
     """Test removing the links to another device."""
 
