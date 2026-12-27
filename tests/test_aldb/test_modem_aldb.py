@@ -3,14 +3,20 @@
 # pylint: disable=protected-access
 import asyncio
 from unittest import TestCase
+from unittest.mock import Mock
+
 from pyinsteon import pub
 from pyinsteon.address import Address
 from pyinsteon.aldb import modem_aldb
 from pyinsteon.aldb.aldb_record import ALDBRecord
-from pyinsteon.constants import ALDBStatus, ReadWriteMode, ResponseStatus
-from pyinsteon.topics import ALL_LINK_RECORD_RESPONSE
-
 from pyinsteon.aldb.modem_aldb import ModemALDB
+from pyinsteon.constants import (
+    ALDBStatus,
+    ManageAllLinkRecordAction,
+    ReadWriteMode,
+    ResponseStatus,
+)
+from pyinsteon.topics import ALL_LINK_RECORD_RESPONSE
 
 from ..utils import async_case, random_address
 
@@ -251,3 +257,66 @@ class TestModemALDB(TestCase):
         assert await write == (1, 0)
         assert writer.writes[0].mem_addr == 0x1FE7
         assert not aldb.pending_changes
+
+
+class TestModemAldbAddStandard(TestCase):
+    """Test adding links to a modem in standard mode."""
+
+    async def _aldb(self, count):
+        """Return a loaded ALDB and the links that are sent to the modem."""
+        aldb = ModemALDB(random_address())
+        aldb.read_write_mode = ReadWriteMode.STANDARD
+
+        async def _async_load_standard():
+            for _ in range(count):
+                yield _record(0)
+
+        # Only the first modem of a process gets a real reader
+        aldb._read_manager = Mock(async_load_standard=_async_load_standard)
+        sent = []
+
+        async def _async_send(**kwargs):
+            sent.append(kwargs)
+            return ResponseStatus.SUCCESS
+
+        aldb._write_manager._write_cmd.async_send = _async_send
+        assert await aldb.async_load() == ALDBStatus.LOADED
+        return aldb, sent
+
+    @async_case
+    async def test_add_links(self):
+        """Links are added after the last one, also to an empty modem."""
+        for count in (0, 1, 3):
+            with self.subTest(count=count):
+                aldb, sent = await self._aldb(count)
+                aldb.add(group=5, target="010203", controller=True, data1=1)
+                aldb.add(group=6, target="010203", controller=False, data1=2)
+                assert await aldb.async_write() == (2, 0)
+                assert not aldb.pending_changes
+                assert [
+                    (cmd["action"], cmd["group"], cmd["data1"]) for cmd in sent
+                ] == [
+                    (ManageAllLinkRecordAction.MOD_FIRST_CTRL_OR_ADD, 5, 1),
+                    (ManageAllLinkRecordAction.MOD_FIRST_RESP_OR_ADD, 6, 2),
+                ]
+                end = 0x1FFF - 8 * (count + 2)
+                assert list(aldb) == list(range(0x1FFF, end, -8))
+                assert [aldb[end + 16].group, aldb[end + 8].group] == [5, 6]
+
+    @async_case
+    async def test_failed_add_stays_pending(self):
+        """A link that the modem refuses is not lost."""
+        aldb, _ = await self._aldb(1)
+
+        async def _async_send(**kwargs):
+            return ResponseStatus.FAILURE
+
+        async def _async_find(target, group):
+            yield None
+
+        aldb._write_manager._write_cmd.async_send = _async_send
+        aldb._read_manager.async_find = _async_find
+        aldb.add(group=5, target="010203", controller=True)
+        assert await aldb.async_write() == (0, 1)
+        assert [rec.group for rec in aldb.pending_changes.values()] == [5]
+        assert len(aldb) == 1

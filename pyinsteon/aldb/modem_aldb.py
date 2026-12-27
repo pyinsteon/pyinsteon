@@ -151,3 +151,10 @@ class ModemALDB(ALDBBase):
         if self._read_write_mode == ReadWriteMode.STANDARD:
             return ALDBStatus.LOADED
         return super()._is_loaded()
+
+    def _next_record_mem_addr(self, *args, force=False, **kwargs):
+        """Assign a memory address to a record."""
+        # In standard mode the list has no high water mark and the modem picks the slot
+        if self._read_write_mode == ReadWriteMode.STANDARD and self.is_loaded:
+            force = True
+        return super()._next_record_mem_addr(*args, force=force, **kwargs)
