@@ -2,6 +2,7 @@
 
 from collections import namedtuple
 import logging
+from typing import Tuple
 
 from ..constants import EngineVersion
 from .aldb import ALDB
@@ -39,10 +40,13 @@ class ALDBBattery(ALDB):
         )
         return True
 
-    async def async_write(self, force=False):
-        """Write modified records to the device."""
+    async def async_write(self, force=False) -> Tuple[int, int]:
+        """Write modified records to the device when it wakes up.
+
+        Nothing is written yet, so all pending changes are returned as not written.
+        """
         self._run_command(self.async_write_on_wake, force=force)
-        return 0
+        return 0, len(self._dirty_records)
 
     async def async_load_on_wake(
         self,
