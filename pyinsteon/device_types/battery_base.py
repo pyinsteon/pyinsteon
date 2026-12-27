@@ -168,6 +168,12 @@ class BatteryDeviceBase:
                 if command is None:
                     return
                 result = await command()
+                if isinstance(result, tuple):
+                    # An ALDB write returns the number of written and failed records
+                    failed = result[1]
+                    result = (
+                        ResponseStatus.FAILURE if failed else ResponseStatus.SUCCESS
+                    )
                 if result != ResponseStatus.SUCCESS and retries:
                     retry_cmds.append((command, retries - 1))
             except asyncio.TimeoutError:
