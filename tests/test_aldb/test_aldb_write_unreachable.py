@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from pyinsteon.aldb.aldb import ALDB
 from pyinsteon.aldb.aldb_base import MAX_UNANSWERED_WRITES
+from pyinsteon.aldb.aldb_battery import ALDBBattery
 from pyinsteon.aldb.aldb_record import ALDBRecord
 from pyinsteon.aldb.modem_aldb import ModemALDB
 from pyinsteon.constants import ALDBStatus, ReadWriteMode, ResponseStatus
@@ -82,7 +83,6 @@ class TestWriteUnreachable(TestCase):
             assert await aldb.async_write() == (0, LINKS)
 
         assert len(sent) == MAX_UNANSWERED_WRITES * TRIES
-        assert aldb.write_stopped
         assert aldb.pending_changes == pending
         assert len(list(aldb.find(in_use=True))) == LINKS
         assert str(aldb.address) in logs.output[0]
@@ -103,7 +103,6 @@ class TestWriteUnreachable(TestCase):
         sent = _answer(aldb, lambda _: SUCCESS)
         assert await aldb.async_write() == (len(targets), 0)
         assert len(set(sent)) == len(targets)
-        assert not aldb.write_stopped
 
     @async_case
     async def test_writes_leave_the_health_tracker_alone(self):
@@ -121,7 +120,6 @@ class TestWriteUnreachable(TestCase):
 
         assert await aldb.async_write() == (LINKS - 1, 1)
         assert list(aldb.pending_changes) == [0x0FFF]
-        assert not aldb.write_stopped
 
     @async_case
     async def test_an_answer_resets_the_count(self):
@@ -145,7 +143,6 @@ class TestWriteUnreachable(TestCase):
                     await aldb.async_write()
                     rounds = LINKS // MAX_UNANSWERED_WRITES
                     assert send.await_count == rounds * len(pattern)
-                    assert not aldb.write_stopped
 
     @async_case
     async def test_refused_writes_do_not_stop(self):
@@ -201,11 +198,12 @@ class TestRemoveUnreachableDevice(TestCase):
 
     @async_case
     async def test_modem_links_are_removed(self):
-        """A silent device is tried once, then the modem's links are removed."""
+        """The modem's links are removed after a bounded number of writes."""
         manager, device, sent = self._setup(lambda _: NO_ANSWER)
 
         assert await manager.async_remove_device(device.address) == LINKS
-        assert len(sent) == MAX_UNANSWERED_WRITES * TRIES
+        # Once for the other links and once more for group 0
+        assert len(sent) == 2 * MAX_UNANSWERED_WRITES * TRIES
         assert not list(manager.modem.aldb.find(target=device.address, in_use=True))
 
     @async_case
@@ -216,6 +214,30 @@ class TestRemoveUnreachableDevice(TestCase):
         assert await manager.async_remove_device(device.address) == LINKS
         assert len(sent) == LINKS
         assert sent[-1] == 0x0FFF
+
+    @async_case
+    async def test_battery_device_loses_its_group_0_link(self):
+        """A write that stopped earlier does not keep the group 0 link."""
+        manager, device, _ = self._setup(None)
+        queue = []
+        aldb = ALDBBattery(
+            device.address,
+            run_command=lambda cmd, **kwargs: queue.append((cmd, kwargs)),
+        )
+        aldb.load_saved_records(ALDBStatus.LOADED, _records(manager.modem.address))
+        device._aldb = aldb
+
+        # The device fell asleep during an earlier write
+        _answer(aldb, lambda _: NO_ANSWER)
+        _remove_all(aldb)
+        assert await aldb.async_write_on_wake() == (0, LINKS)
+        aldb.clear_pending()
+
+        await manager.async_remove_device(device.address)
+        _answer(aldb, lambda _: SUCCESS)
+        for command, kwargs in queue:
+            await command(**kwargs)
+        assert not list(aldb.find(target=manager.modem.address, in_use=True))
 
     @async_case
     async def test_pair_again_after_removal(self):

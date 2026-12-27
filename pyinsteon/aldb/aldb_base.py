@@ -50,7 +50,6 @@ class ALDBBase(ABC):
         self._read_manager = None
         self._write_manager = write_manager(self)
         self._dirty_records = {}
-        self._write_stopped = False
         self._load_lock = asyncio.Lock()
         subscribe_topic(self.update_version, f"{repr(self._address)}.{ENGINE_VERSION}")
 
@@ -129,11 +128,6 @@ class ALDBBase(ABC):
     def pending_changes(self):
         """Return pending changes."""
         return self._dirty_records
-
-    @property
-    def write_stopped(self) -> bool:
-        """Return True if the last write stopped because the device did not answer."""
-        return self._write_stopped
 
     @property
     def read_write_mode(self) -> ReadWriteMode:
@@ -308,7 +302,6 @@ class ALDBBase(ABC):
         device stops answering the remaining records are not sent. Records that
         are not written stay in `pending_changes`.
         """
-        self._write_stopped = False
         if self._status == ALDBStatus.LOADING:
             async with self._load_lock:
                 pass
@@ -381,8 +374,7 @@ class ALDBBase(ABC):
                     failed[rec.mem_addr] = rec
 
         self._dirty_records = failed
-        self._write_stopped = unanswered >= MAX_UNANSWERED_WRITES
-        if self._write_stopped:
+        if unanswered >= MAX_UNANSWERED_WRITES:
             _LOGGER.warning(
                 "Stopped writing the ALDB of %s: device unreachable, %d records not written",
                 self._address,

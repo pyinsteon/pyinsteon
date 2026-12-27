@@ -55,11 +55,6 @@ class NoALDB:
         return EngineVersion.UNKNOWN
 
     @property
-    def write_stopped(self) -> bool:
-        """Return False, nothing is ever written."""
-        return False
-
-    @property
     def first_mem_addr(self):
         """Return the expected memory address of the first record."""
         return 0x0FFF
