@@ -43,13 +43,15 @@ def is_erased_record(record: ALDBRecord) -> bool:
 class ALDBReadManager:
     """ALDB Read Manager."""
 
-    def __init__(self, address, first_record):
+    def __init__(self, address, first_record, verify_checksum=False):
         """Init the ALDBReadManager class."""
         self._address = Address(address)
         self._first_record = first_record
         self._record_queue = asyncio.Queue()
         self._continue = True
         self._hit_erased = False
+        self._verify_checksum = verify_checksum
+        self._bad_checksums = 0
 
         self._read_handler = ReadALDBCommandHandler(self._address)
         self._record_handler = ReceiveALDBRecordHandler(self._address)
@@ -67,6 +69,16 @@ class ALDBReadManager:
         """Return True if the last read encountered an erased (0xFF) cell."""
         return self._hit_erased
 
+    @property
+    def verify_checksum(self) -> bool:
+        """Return True if records with a wrong checksum are dropped."""
+        return self._verify_checksum
+
+    @verify_checksum.setter
+    def verify_checksum(self, value: bool):
+        """Set if records with a wrong checksum are dropped."""
+        self._verify_checksum = bool(value)
+
     async def async_read(
         self,
         mem_addr: int = 0x00,
@@ -83,6 +95,8 @@ class ALDBReadManager:
         self._clear_read_queue()
         self._continue = True
         self._hit_erased = False
+        self._bad_checksums = 0
+        found_record = False
         if read_write_mode == ReadWriteMode.PEEK_POKE:
             read_all_method = self._read_all_peek
             read_one_method = self._read_one_peek
@@ -93,16 +107,24 @@ class ALDBReadManager:
 
         if _is_multiple_records(mem_addr, num_recs):
             async for record in read_all_method():
+                found_record = True
                 _LOGGER.debug("Read manager returning: %s", str(record))
                 yield record
                 await asyncio.sleep(0.05)
         else:
             record = await read_one_method(mem_addr)
             if record is not None:
+                found_record = True
                 _LOGGER.debug("Read manager returning: %s", str(record))
                 yield record
                 await asyncio.sleep(0.05)
 
+        if self._bad_checksums and not found_record and not self._hit_erased:
+            _LOGGER.warning(
+                "No valid ALDB record received from %s: %d dropped with a wrong checksum",
+                self._address,
+                self._bad_checksums,
+            )
         _LOGGER.debug("Read manager completed")
 
     async def async_stop(self):
@@ -331,6 +353,7 @@ class ALDBReadManager:
         high_water_mark,
         bit5,
         bit4,
+        checksum_valid,
     ):
         """Receive an ALDB record."""
         record = ALDBRecord(
@@ -346,6 +369,15 @@ class ALDBReadManager:
             bit5=bit5,
             bit4=bit4,
         )
+        if self._verify_checksum and not checksum_valid:
+            # Garbled on the way. The read asks for it again.
+            self._bad_checksums += 1
+            _LOGGER.debug(
+                "%s: Dropping record with a wrong checksum: %s",
+                self._address,
+                str(record),
+            )
+            return
         _LOGGER.debug("Putting record in queue: %s", str(record))
         await self._record_queue.put(record)
 
