@@ -41,7 +41,7 @@ class OnLevelManager:
             """Call subscribers to this manager for the event type."""
             self._call_subscribers(on_level=on_level)
 
-    def __init__(self, address, group, default_on_level=0xFF):
+    def __init__(self, address, group, default_on_level=0xFF, get_local_level=None):
         """Init the OnLevelManager class."""
         self._address = Address(address)
         self._group = int(group)
@@ -64,7 +64,7 @@ class OnLevelManager:
         )
 
         # Register the handlers to listen to
-        self._on_handler = OnLevelInbound(self._address, self._group)
+        self._on_handler = OnLevelInbound(self._address, self._group, get_local_level)
         self._off_handler = OffInbound(self._address, self._group)
         self._on_fast_handler = OnFastInbound(self._address, self._group)
         self._off_fast_handler = OffFastInbound(self._address, self._group)

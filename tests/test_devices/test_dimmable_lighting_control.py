@@ -3,8 +3,17 @@
 import unittest
 
 from pyinsteon.address import Address
+from pyinsteon.config import OFF_MASK, ON_LEVEL, ON_MASK, RESUME_DIM_ON
 from pyinsteon.constants import ResponseStatus
-from pyinsteon.device_types.dimmable_lighting_control import DimmableLightingControl
+from pyinsteon.device_types.dimmable_lighting_control import (
+    DimmableLightingControl,
+    DimmableLightingControl_KeypadLinc_8,
+    DimmableLightingControl_SwitchLincBase,
+)
+from pyinsteon.device_types.general_controller import (
+    GeneralController_MiniRemote_Switch,
+)
+from pyinsteon.device_types.variable_controller_base import ON_LEVEL_MANAGER
 from pyinsteon.topics import OFF, OFF_FAST, ON, ON_FAST
 from tests import set_log_levels
 from tests.utils import TopicItem, async_case, cmd_kwargs, send_topics
@@ -12,6 +21,57 @@ from tests.utils import TopicItem, async_case, cmd_kwargs, send_topics
 
 class TestDimmableLIghtingControl(unittest.TestCase):
     """Test dimmable lighting control device."""
+
+    @async_case
+    async def test_paddle_on_level(self):
+        """Only an ordinary ON without a level uses the current local preset."""
+        device = DimmableLightingControl_SwitchLincBase(Address("123456"), 1, 1)
+        manager = device._managers[1][ON_LEVEL_MANAGER]
+        target = Address("000001")
+        for preset, cmd2, expected in (
+            (None, 0, 255),
+            (0, 0, 255),
+            (26, 128, 128),
+            (26, 0, 26),
+            (26, 255, 255),
+        ):
+            with self.subTest(preset=preset, cmd2=cmd2):
+                if preset is not None:
+                    device.properties[ON_LEVEL].set_value(preset)
+                device.groups[1].value = 0
+                manager._on_handler._handle_message_received(
+                    0x11, cmd2, target, None, 3
+                )
+                assert device.groups[1].value == expected
+
+        device.groups[1].value = 0
+        manager._on_fast_handler._handle_message_received(0x12, 0, target, None, 3)
+        assert device.groups[1].value == 255
+
+        device.operating_flags[RESUME_DIM_ON].set_value(True)
+        device.groups[1].value = 0
+        manager._on_handler._handle_message_received(0x11, 0, target, None, 3)
+        assert device.groups[1].value == 255
+
+    @async_case
+    async def test_keypad_paddle_on(self):
+        """The load uses its preset, but a following keypad button is binary."""
+        keypad = DimmableLightingControl_KeypadLinc_8(Address("123458"), 1, 9)
+        keypad.properties[ON_LEVEL].set_value(26)
+        keypad.properties[ON_MASK].set_value(0x02)
+        keypad.properties[OFF_MASK].set_value(0)
+        handler = keypad._managers[1][ON_LEVEL_MANAGER]._on_handler
+        handler._handle_message_received(0x11, 0, Address("000001"), None, 3)
+        assert keypad.groups[1].value == 26
+        assert keypad.groups[2].value == 255
+
+    @async_case
+    async def test_remote_on_without_level(self):
+        """A remote's group 1 ON still reports full brightness."""
+        remote = GeneralController_MiniRemote_Switch(Address("123457"), 0, 1)
+        handler = remote._managers[1][ON_LEVEL_MANAGER]._on_handler
+        handler._handle_message_received(0x11, 0, Address("000001"), None, 3)
+        assert remote.groups[1].value == 255
 
     def state_updated(self, value, group, name, address):
         """Run when the state is updated."""
