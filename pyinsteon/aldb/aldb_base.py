@@ -8,6 +8,7 @@ from typing import List, Tuple
 from ..address import Address
 from ..constants import ALDBStatus, EngineVersion, ReadWriteMode, ResponseStatus
 from ..managers.aldb_write_manager import ALDBWriteException, ALDBWriteManager
+from ..managers.device_health import get_health
 from ..topics import ALDB_LINK_CHANGED, ALDB_STATUS_CHANGED, ENGINE_VERSION
 from ..utils import publish_topic, subscribe_topic, unsubscribe_topic
 from .aldb_record import ALDBRecord, new_aldb_record_from_existing
@@ -295,7 +296,12 @@ class ALDBBase(ABC):
         self._add_dirty_record(new_rec)
 
     async def async_write(self, force=False) -> Tuple[int, int]:
-        """Write the dirty records to the device."""
+        """Write the dirty records to the device.
+
+        Returns the number of records written and the number not written. Once a
+        device stops answering the remaining records are not sent. Records that
+        are not written stay in `pending_changes`.
+        """
         if self._status == ALDBStatus.LOADING:
             async with self._load_lock:
                 pass
@@ -311,6 +317,7 @@ class ALDBBase(ABC):
         # make sure to update existing records before adding new ones
         dirty_addrs = sorted(self._dirty_records, reverse=True)
         next_new_dirty = 0
+        unreachable = False
         for dirty_addr in dirty_addrs:
             try:
                 rec = self._dirty_records.pop(dirty_addr)
@@ -330,11 +337,16 @@ class ALDBBase(ABC):
                 rec_to_write.mem_addr
             ].is_exact_match(rec_to_write):
                 result = ResponseStatus.SUCCESS
-            else:
+            elif not unreachable:
                 try:
                     result = await self._write_manager.async_write(rec_to_write, force)
                 except ALDBWriteException:
                     result = ResponseStatus.FAILURE
+                # The first write is always sent, also when already in backoff
+                unreachable = (
+                    result == ResponseStatus.DEVICE_UNRESPONSIVE
+                    and not get_health(self._address).can_attempt_maintenance()
+                )
 
             if result == ResponseStatus.DIRECT_NAK_PRE_NAK and self._read_manager:
                 async for test_rec in self._read_manager.async_read(
@@ -362,6 +374,12 @@ class ALDBBase(ABC):
                     failed[rec.mem_addr] = rec
 
         self._dirty_records = failed
+        if unreachable:
+            _LOGGER.warning(
+                "Stopped writing the ALDB of %s: device unreachable, %d records not written",
+                self._address,
+                len(failed),
+            )
         return success, len(self._dirty_records)
 
     def find(
