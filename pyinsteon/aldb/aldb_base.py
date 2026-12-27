@@ -292,6 +292,7 @@ class ALDBBase(ABC):
             bit5=bit5,
             bit4=bit4,
         )
+        new_rec.changed_from = rec
         self._add_dirty_record(new_rec)
 
     async def async_write(self, force=False) -> Tuple[int, int]:
