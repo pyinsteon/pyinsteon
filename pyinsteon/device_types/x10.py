@@ -114,7 +114,8 @@ class X10Dimmable(X10OnOff):
         """Init the X10Dimmable class."""
         super().__init__(housecode, unitcode)
         self._description = "X10 Dimmable Switch"
-        self._steps = steps
+        # A saved device with invalid steps must not stop the others from loading
+        self._steps = steps if steps is not None and steps >= 1 else 22
         self._max_level = max_level
         self._increment = self._max_level / self._steps
         self._dim_cmd = X10CommandSend(self._address, X10Commands.DIM)

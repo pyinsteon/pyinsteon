@@ -2,6 +2,7 @@
 
 import asyncio
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from pyinsteon.constants import (
     HC_LOOKUP,
@@ -11,6 +12,7 @@ from pyinsteon.constants import (
     X10CommandType,
 )
 from pyinsteon.device_types.x10 import X10Dimmable, X10OnOff, X10OnOffSensor
+from pyinsteon.managers.utils import create_x10_device
 from pyinsteon.topics import X10_RECEIVED, X10_SEND
 
 from tests import set_log_levels
@@ -101,3 +103,25 @@ class TestX10Devices(unittest.TestCase):
         result = await device.async_on(on_level=45)
         assert result == ResponseStatus.SUCCESS
         assert device.groups[1].value == 44
+
+    @async_case
+    async def test_x10_dimmable_invalid_steps(self):
+        """Test fewer than 1 dimmer step is replaced by the default."""
+        for steps in (0, -1, None):
+            with self.subTest(steps=steps):
+                device = create_x10_device("c", 5, "dimmable", steps)
+                assert device.steps == 22
+                with patch.object(
+                    device._bright_cmd,
+                    "async_send",
+                    AsyncMock(return_value=ResponseStatus.SUCCESS),
+                ) as bright:
+                    await device.async_on(on_level=45)
+                assert bright.await_count == 4
+                assert device.groups[1].value == 44
+
+    def test_x10_dimmable_valid_steps(self):
+        """Test valid steps are kept."""
+        for steps in (1, 22, 255, 300):
+            with self.subTest(steps=steps):
+                assert X10Dimmable("c", 6, steps).steps == steps
