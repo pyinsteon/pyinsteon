@@ -509,14 +509,18 @@ class InsteonCmd(ToolsBase):
                 log_stdout("X10 devuce type is required")
             return
 
-        if x10_type == "dimmable" and ask_steps:
-            steps = await self._ensure_byte(
-                None,
-                "Dimmer steps",
-                ask_value=not background,
-                log_stdout=log_stdout,
-                default=22,
-            )
+        if x10_type == "dimmable":
+            try:
+                steps = await self._ensure_int(
+                    None if ask_steps else steps,
+                    range(1, 256),
+                    "Dimmer steps",
+                    ask_value=not background,
+                    log_stdout=log_stdout,
+                    default=22,
+                )
+            except ValueError:
+                return
 
         devices.add_x10_device(housecode, unitcode, x10_type, steps, 255)
 

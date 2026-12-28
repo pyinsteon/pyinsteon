@@ -2,7 +2,7 @@
 
 import logging
 import os
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pyinsteon
 from pyinsteon.tools import InsteonCmd
@@ -1249,3 +1249,33 @@ class TestToolsMainMenu(ToolsTestBase):
                 )
                 await cmd_mgr.async_cmdloop()
                 assert devices.add_x10_device.call_count == 7
+
+    @async_case
+    async def test_add_x10_device_steps(self):
+        """Test the dimmer steps of the add_x10_device tools command."""
+        async with self.test_lock:
+            for command, answers, steps in (
+                ("a 3 dimmable 10", [], 10),
+                ("a 3 dimmable 255", [], 255),
+                ("a 3 dimmable 0", ["1"], 1),
+                ("a 3 dimmable 256", ["0", "30"], 30),
+                ("a 3 dimmable abc", [""], 22),
+                ("a 3", ["dimmable", ""], 22),
+                ("-b a 3 dimmable 10", [], 10),
+                ("-b a 3 dimmable 0", [], None),
+                ("-b a 3 dimmable abc", [], None),
+            ):
+                mock_devices = MagicMock()
+                with self.subTest(command=command), patch.object(
+                    pyinsteon.tools, "devices", mock_devices
+                ):
+                    cmd_mgr, _, _ = self.setup_cmd_tool(
+                        InsteonCmd, [f"add_x10_device {command}", *answers, "exit"]
+                    )
+                    await cmd_mgr.async_cmdloop()
+                    if steps is None:
+                        mock_devices.add_x10_device.assert_not_called()
+                    else:
+                        mock_devices.add_x10_device.assert_called_once_with(
+                            "a", 3, "dimmable", steps, 255
+                        )
