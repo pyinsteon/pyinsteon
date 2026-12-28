@@ -449,8 +449,13 @@ class ALDBBase(ABC):
             new = self._records.get(mem_addr)
             if old and new:
                 # i3 devices erase a deleted record, but the slot is still free
+                free = not new.is_in_use and not new.is_high_water_mark
                 both_free = not old.is_in_use and not new.is_in_use
-                if both_free or old.is_exact_match(new):
+                # The answer to an earlier write can be lost
+                already_done = new.is_exact_match(change) or (
+                    free and not change.is_in_use
+                )
+                if both_free or already_done or old.is_exact_match(new):
                     continue
             self._dropped_records[mem_addr] = self._dirty_records.pop(mem_addr)
             _LOGGER.warning(

@@ -205,6 +205,45 @@ class TestChangedDevice(TestCase):
         assert device.targets == {OLD, BY_HAND, NEW_1}
 
     @async_case
+    async def test_lost_answer(self):
+        """A change that the device already has counts as written."""
+        for change in ({"in_use": False}, {"data1": 5}):
+            with self.subTest(change=change):
+                device = FakeDevice(links=2)
+                await device.load()
+                addr = device.top - 8
+                write = device.aldb._write_manager.async_write
+
+                async def no_answer(record, force=False, write=write):
+                    await write(record, force)
+                    return ResponseStatus.DEVICE_UNRESPONSIVE
+
+                device.aldb.modify(addr, **change)
+                with patch.object(device.aldb._write_manager, "async_write", no_answer):
+                    assert await device.aldb.async_write() == (0, 1)
+                device.sent.clear()
+                with self.assertNoLogs("pyinsteon.aldb", "WARNING"):
+                    assert await device.aldb.async_write() == (1, 0)
+                assert not device.sent
+                assert not device.aldb.pending_changes
+
+    @async_case
+    async def test_lost_answer_of_a_device_that_erases(self):
+        """A removal counts as written if the device also erased the data."""
+        device = FakeDevice(links=2)
+        await device.load()
+        addr = device.top - 8
+        device.aldb.remove(addr)
+        device.records[addr] = ALDBRecord(
+            addr, False, 0, "000000", 0, 0, 0, in_use=False
+        )
+        device.count(1)
+        with self.assertNoLogs("pyinsteon.aldb", "WARNING"):
+            assert await device.aldb.async_write() == (1, 0)
+        assert not device.records[addr].is_in_use
+        assert not device.aldb.pending_changes
+
+    @async_case
     async def test_changes_cleared_or_replaced_during_the_reload(self):
         """Only changes that had to be dropped count as failed."""
         for reads_list, replaced in (
