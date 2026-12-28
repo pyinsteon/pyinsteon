@@ -59,4 +59,7 @@ class ALDBBattery(ALDB):
 
     async def async_write_on_wake(self, force=False):
         """Write modified records to the device when the device wakes up."""
-        return await super().async_write(force=force)
+        result = await super().async_write(force=force)
+        # A queued write reports to nobody, so a reload must not drop its failures
+        self._failed_records = {}
+        return result

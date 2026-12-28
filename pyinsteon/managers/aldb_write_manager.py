@@ -48,10 +48,11 @@ class ALDBWriteManager:
 
     async def _write_standard(self, record: ALDBRecord):
         """Write a record using standard method."""
-        result = ResponseStatus.UNSENT
+        # Stays unresponsive only when no try is answered
+        result = ResponseStatus.DEVICE_UNRESPONSIVE
         retries = 5
         while result != ResponseStatus.SUCCESS and retries:
-            result = await self._write_handler.async_send(
+            response = await self._write_handler.async_send(
                 mem_addr=record.mem_addr,
                 controller=record.is_controller,
                 group=record.group,
@@ -63,6 +64,8 @@ class ALDBWriteManager:
                 bit5=record.is_bit5_set,
                 bit4=record.is_bit4_set,
             )
+            if response != ResponseStatus.DEVICE_UNRESPONSIVE:
+                result = response
             retries -= 1
         return result
 
@@ -92,10 +95,14 @@ class ALDBWriteManager:
 
     async def _async_write_byte(self, mem_addr, value):
         """Write the byte to memory."""
+        # Stays unresponsive only when no try is answered
+        result = ResponseStatus.DEVICE_UNRESPONSIVE
         retries = 5
-        while retries:
-            result = await self._poke_manager.async_poke(mem_addr=mem_addr, value=value)
-            if result == ResponseStatus.SUCCESS:
-                return ResponseStatus.SUCCESS
+        while result != ResponseStatus.SUCCESS and retries:
+            response = await self._poke_manager.async_poke(
+                mem_addr=mem_addr, value=value
+            )
+            if response != ResponseStatus.DEVICE_UNRESPONSIVE:
+                result = response
             retries -= 1
-        return ResponseStatus.FAILURE
+        return result
