@@ -2,8 +2,11 @@
 
 # pylint: disable=protected-access
 import asyncio
+from itertools import product
 from unittest import TestCase
 from unittest.mock import patch
+
+import async_timeout
 
 from pyinsteon.aldb.aldb import ALDB
 from pyinsteon.aldb.aldb_battery import ALDBBattery
@@ -606,8 +609,9 @@ class TestCancelledLoad(TestCase):
             memory.aldb._records.pop(addr)
         memory.aldb._update_status(ALDBStatus.PARTIAL)
         load = await _start(memory.aldb.async_load())
-        while len(memory.aldb) < 4:
-            await asyncio.sleep(0)
+        async with async_timeout.timeout(5):
+            while len(memory.aldb) < 4:
+                await asyncio.sleep(0)
         load.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await load
@@ -630,8 +634,9 @@ class TestCancelledLoad(TestCase):
                     if mode is not None:
                         memory.aldb.read_write_mode = mode
                     load = await _start(memory.aldb.async_load())
-                    while started and not len(memory.aldb):
-                        await asyncio.sleep(0.001)
+                    async with async_timeout.timeout(5):
+                        while started and not len(memory.aldb):
+                            await asyncio.sleep(0.001)
                     load.cancel()
                     with self.assertRaises(asyncio.CancelledError):
                         await load
@@ -653,3 +658,90 @@ class TestCancelledLoad(TestCase):
             await load
         assert memory.aldb.status == ALDBStatus.LOADED
         assert len(memory.aldb) == 4
+
+
+class TestLateRecords(TestCase):
+    """Test the real reader with a device that still answers a cancelled load."""
+
+    def setUp(self):
+        """Do not wait 10 seconds for a device that is done."""
+        timer = patch("pyinsteon.managers.aldb_read_manager.TIMER_RECORD", 0.6)
+        timer.start()
+        self.addCleanup(timer.stop)
+
+    def _connect(self, top, copies=1, lost=None):
+        """Return the ALDB of a device with 5 links and the requests it gets."""
+        aldb = ALDB(random_address())
+        records = {
+            addr: ALDBRecord(addr, True, 1, OLD, 0, 0, 0)
+            for addr in range(top, top - 40, -8)
+        }
+        records[top - 40] = ALDBRecord(
+            top - 40, False, 0, "000000", 0, 0, 0, in_use=False, high_water_mark=True
+        )
+        requests = []
+        busy = asyncio.Lock()
+
+        async def answer(mem_addr, num_recs):
+            async with busy:
+                for addr in range(mem_addr or top, top - 48, -8):
+                    await asyncio.sleep(0.2)
+                    for _ in range(copies if addr != lost or num_recs else 0):
+                        aldb._read_manager._record_queue.put_nowait(records[addr])
+                    if num_recs:
+                        return
+
+        async def async_send(mem_addr, num_recs):
+            requests.append((mem_addr, num_recs))
+            self.answers.append(asyncio.create_task(answer(mem_addr, num_recs)))
+            return SUCCESS
+
+        self.answers = []
+        aldb._read_manager._read_handler.async_send = async_send
+        return aldb, requests
+
+    async def _load_after_a_cancelled_load(self, top, copies, loaded_before, lost):
+        aldb, requests = self._connect(top, copies, top if lost else None)
+        if loaded_before:
+            await aldb.async_load()
+            requests.clear()
+        load = asyncio.create_task(aldb.async_load(refresh=True))
+        async with async_timeout.timeout(5):
+            while (0, 0) not in requests or len(aldb) < 2:
+                await asyncio.sleep(0.001)
+        load.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await load
+        async with async_timeout.timeout(20):
+            status = await aldb.async_load(refresh=True)
+        return status, aldb.first_mem_addr, len(aldb)
+
+    @async_case
+    async def test_load_after_a_cancelled_load(self):
+        """The list is complete, also with repeated records or a lost first one."""
+        cases = list(product((0x0FFF, 0x0FF7), (1, 2), (False, True), (False, True)))
+        results = await asyncio.gather(
+            *(self._load_after_a_cancelled_load(*case) for case in cases)
+        )
+        for case, result in zip(cases, results):
+            top, copies, loaded_before, lost = case
+            with self.subTest(
+                top=top, copies=copies, loaded_before=loaded_before, lost=lost
+            ):
+                assert result == (ALDBStatus.LOADED, top, 6)
+
+    @async_case
+    async def test_requests(self):
+        """Only the first load of a device that starts lower asks once more."""
+        first, all_records = (0, 1), (0, 0)
+        for top, expected in (
+            (0x0FFF, [first, all_records]),
+            (0x0FF7, [first, all_records, first]),
+        ):
+            with self.subTest(top=top):
+                aldb, requests = self._connect(top)
+                assert await aldb.async_load() == ALDBStatus.LOADED
+                assert requests == expected
+                requests.clear()
+                assert await aldb.async_load(refresh=True) == ALDBStatus.LOADED
+                assert requests == [first, all_records]

@@ -116,9 +116,10 @@ class ALDB(ALDBBase):
                 async for rec in self._read_manager.async_read(
                     mem_addr=0, num_recs=1, read_write_mode=mode
                 ):
-                    if rec.mem_addr <= self._top_mem_addr:
+                    # A lower one can be a late record of a cancelled load
+                    if self._mem_addr < rec.mem_addr <= self._top_mem_addr:
                         self._mem_addr = rec.mem_addr
-                        self._add_record(rec)
+                    self._add_record(rec)
             finally:
                 await self._read_manager.async_stop()
 
@@ -136,6 +137,15 @@ class ALDB(ALDBBase):
                     break
         finally:
             await self._read_manager.async_stop()
+
+        if self._records and self._mem_addr not in self._records:
+            # The device is silent now, so its answer is where the list starts
+            async for rec in self._read_manager.async_read(
+                mem_addr=0, num_recs=1, read_write_mode=mode
+            ):
+                if max(self._records) <= rec.mem_addr <= self._top_mem_addr:
+                    self._mem_addr = rec.mem_addr
+                self._add_record(rec)
 
         ended_in_erased_run = False
         if not self._is_loaded() and self._records:

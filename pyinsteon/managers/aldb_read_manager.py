@@ -252,6 +252,8 @@ class ALDBReadManager:
         """Read all records."""
         retries = RETRIES_ALL_MAX
         mem_addr = 0
+        found_first = False
+        found_end = False
         while retries and self._continue:
             if not get_health(self._address).can_continue_operation():
                 _LOGGER.debug(
@@ -292,13 +294,19 @@ class ALDBReadManager:
                             )
                             return
                         _LOGGER.debug("_read_all returning record: %s", str(record))
+                        if record.mem_addr == self._first_record:
+                            found_first = True
                         if record.is_high_water_mark:
                             mem_addr = 0
+                            found_end = True
                         else:
                             mem_addr = record.mem_addr
                         yield record
                         await asyncio.sleep(0.05)
             except asyncio.TimeoutError:
+                if found_end and not found_first:
+                    # The load asks where the list starts
+                    break
                 retries -= 1
                 get_health(self._address).record_failure()
 
