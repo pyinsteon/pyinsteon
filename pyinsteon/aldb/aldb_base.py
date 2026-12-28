@@ -74,6 +74,7 @@ class ALDBBase(ABC):
             record.mem_addr = 0
         else:
             record.mem_addr = mem_addr
+            record.changed_from = self._records.get(mem_addr)
         self._dirty_records[mem_addr] = record
 
     def __repr__(self):
@@ -292,6 +293,7 @@ class ALDBBase(ABC):
             bit5=bit5,
             bit4=bit4,
         )
+        new_rec.changed_from = rec
         self._add_dirty_record(new_rec)
 
     async def async_write(self, force=False) -> Tuple[int, int]:
@@ -351,6 +353,7 @@ class ALDBBase(ABC):
                         HWM_RECORD, mem_addr=curr_rec.mem_addr - 8
                     )
                     self._records[new_hwm_rec.mem_addr] = new_hwm_rec
+                rec_to_write.changed_from = None
                 self._records[rec_to_write.mem_addr] = rec_to_write
                 success += 1
                 self._notify_change(rec_to_write)

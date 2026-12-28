@@ -33,6 +33,7 @@ class ALDBRecord:
         self._high_water_mark = high_water_mark
         self._bit5 = bit5
         self._bit4 = bit4
+        self.changed_from = None
 
     def __str__(self):
         """Return the string representation of an ALDB record."""
@@ -224,7 +225,7 @@ class ALDBRecord:
 
     def copy(self):
         """Create a new record as a copy of the current record."""
-        return ALDBRecord(
+        record = ALDBRecord(
             memory=self._memory_location,
             controller=self._controller,
             group=self._group,
@@ -236,6 +237,8 @@ class ALDBRecord:
             bit5=self._bit5,
             bit4=self._bit4,
         )
+        record.changed_from = self.changed_from
+        return record
 
     def is_exact_match(self, rec, test_in_use=True):
         """Return True if the input record exactly matches this record."""
