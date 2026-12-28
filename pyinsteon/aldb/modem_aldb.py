@@ -110,6 +110,9 @@ class ModemALDB(ALDBBase):
 
         A link that the modem lost during a delete counts as a failed change.
         """
+        if self._read_write_mode == ReadWriteMode.STANDARD:
+            # A new link can have the address of a change that failed before
+            self._move_pending_changes()
         try:
             success, failed = await super()._async_write(pending, force)
         finally:
@@ -132,6 +135,43 @@ class ModemALDB(ALDBBase):
         dropped.overwritten = True
         self._records.pop(dropped.mem_addr)
         self._notify_change(dropped, force_delete=True)
+
+    def _move_pending_changes(self):
+        """Move the pending changes to the new memory addresses of their links.
+
+        In standard mode the address is only the position in the list, so it can
+        belong to another link after a load.
+        """
+        changes, self._dirty_records = self._dirty_records, {}
+        links = [rec for rec in self._records.values() if rec.is_in_use]
+        homeless = []
+        for mem_addr, change in changes.items():
+            if mem_addr <= 0:
+                self._dirty_records[mem_addr] = change
+                continue
+            old_rec = change.changed_from or change
+            found = [rec for rec in links if rec.is_same_link(old_rec)]
+            if not found or old_rec.overwritten:
+                homeless.append(change)
+                continue
+            links = [rec for rec in links if rec is not found[0]]
+            if change.changed_from:
+                change.changed_from = found[0]
+            change.mem_addr = found[0].mem_addr
+            self._dirty_records[change.mem_addr] = change
+
+        for change in homeless:
+            old_rec = change.changed_from or change
+            other = self._records.get(change.mem_addr)
+            # A link that got new data keeps its place
+            is_free = (
+                not other
+                or not other.is_in_use
+                or (other.is_same_slot(old_rec) and not old_rec.overwritten)
+            )
+            if not is_free or change.mem_addr in self._dirty_records:
+                change.mem_addr = self._unused_mem_addr()
+            self._dirty_records[change.mem_addr] = change
 
     def _unused_mem_addr(self) -> int:
         """Return a memory address below all links and pending changes."""
@@ -169,6 +209,7 @@ class ModemALDB(ALDBBase):
             self._records[next_mem_addr] = rec
             self._notify_change(rec)
             next_mem_addr -= 8
+        self._move_pending_changes()
 
     async def _async_load_eeprom(self):
         """Load using EEPROM read method."""

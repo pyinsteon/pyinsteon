@@ -334,6 +334,8 @@ class ALDBBase(ABC):
         unanswered = 0
         for dirty_addr in sorted(pending, reverse=True):
             rec = pending[dirty_addr]
+            # The modem's changes follow their links to other addresses
+            dirty_addr = rec.mem_addr or dirty_addr
             # Cleared, replaced, written or dropped by a load since the call
             if self._dirty_records.get(dirty_addr) is not rec:
                 if self._dropped_records.get(dirty_addr) is rec:

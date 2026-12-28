@@ -886,6 +886,27 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
         assert self._list_of(modem) == modem.all_data == [moved]
 
     @async_case
+    async def test_change_behind_a_similar_link(self):
+        """A change is refused if the modem would replace another link with it."""
+        changed = (*RESP[:3], 9, *RESP[4:])
+        similar = ALDBRecord(0, *RESP[:3], 11, 12, 13)
+        for is_known in (True, False):
+            with self.subTest(is_known=is_known):
+                modem = await self._modem(RESP)
+                modem.links.insert(0, similar)
+                if is_known:
+                    await modem.aldb.async_load()
+                before = modem.all_data
+                modem.aldb.modify(TOP - 8 * is_known, data1=9)
+                assert await modem.aldb.async_write() == (0, 1)
+                assert modem.all_data == before
+
+                await modem.aldb.async_load()
+                modem.aldb.remove(TOP)
+                assert await modem.aldb.async_write() == (2, 0)
+                assert self._list_of(modem) == modem.all_data == [changed]
+
+    @async_case
     async def test_change_of_a_link_that_is_gone(self):
         """The change does not replace another link that the list knows."""
         similar = (*RESP[:3], 11, 12, 13)
@@ -894,6 +915,25 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
         modem.aldb.modify(TOP - 8, data1=9)
         assert await modem.aldb.async_write() == (0, 1)
         assert modem.all_data == [similar]
+
+    @async_case
+    async def test_new_link_at_the_address_after_a_reload(self):
+        """The old link is still deleted if the list shows the new one already."""
+        modem = await self._modem(CTRL, (False, 2, *RESP[2:]))
+        modem.aldb.remove(TOP)
+        modem.aldb.modify(TOP - 8, group=3)
+
+        async def _before_answer(count):
+            return None if count == 1 else ResponseStatus.FAILURE
+
+        modem.before_answer = _before_answer
+        assert await modem.aldb.async_write() == (1, 1)
+        await modem.aldb.async_load()
+        assert modem.aldb[TOP - 8].group == 3
+
+        modem.before_answer = None
+        assert await modem.aldb.async_write() == (1, 0)
+        assert self._list_of(modem) == modem.all_data == [(False, 3, *RESP[2:])]
 
     @async_case
     async def test_copy_that_could_not_be_removed_at_first(self):
@@ -964,6 +1004,68 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
         modem.skip_find = 1
         assert await modem.aldb.async_write() == (0, 1)
         assert modem.all_data == sorted([CTRL, unknown, RESP])
+
+    @async_case
+    async def test_pending_changes_follow_their_links(self):
+        """No pending change is dropped if a load moves the links."""
+        modem = await self._modem(CTRL, RESP_2)
+        modem.aldb.modify(TOP, group=3)
+        modem.aldb.modify(TOP - 8, group=4)
+        modem.links.pop(0)
+        await modem.aldb.async_load()
+        assert len(modem.aldb.pending_changes) == 2
+
+        assert await modem.aldb.async_write() == (2, 0)
+        expected = sorted([(True, 3, *CTRL[2:]), (False, 4, *RESP_2[2:])])
+        assert self._list_of(modem) == modem.all_data == expected
+
+    @async_case
+    async def test_new_link_at_the_address_of_a_failed_change(self):
+        """The change does not take the new link off the list."""
+        modem = await self._modem(CTRL, (True, 2, OLD, 4, 5, 6), UNRELATED)
+        modem.aldb.modify(TOP, group=2)
+        modem.aldb.modify(TOP - 8, group=5)
+        modem.aldb.add(group=3, target=NEW, controller=True)
+        send = modem.async_send
+
+        async def _async_send(group, **kwargs):
+            if group == 5:
+                return ResponseStatus.FAILURE
+            return await send(group=group, **kwargs)
+
+        modem.async_send = _async_send
+        assert await modem.aldb.async_write() == (2, 1)
+        modem.async_send = send
+        assert await modem.aldb.async_write() == (1, 0)
+        assert len(modem.links) == 4
+        assert self._list_of(modem) == modem.all_data
+
+    @async_case
+    async def test_load_and_write_at_the_same_time(self):
+        """No change is skipped if a load moves the links, whichever starts first."""
+        for load_first in (False, True):
+            with self.subTest(load_first=load_first):
+                modem = await self._modem(UNRELATED, CTRL, RESP_2)
+                modem.aldb.remove(TOP - 8)
+                modem.aldb.remove(TOP - 16)
+                modem.links.pop(0)
+                load = modem.async_load_standard
+
+                async def _slow_load(load=load):
+                    await asyncio.sleep(0.001)
+                    async for link in load():
+                        yield link
+
+                async def _before_answer(count):
+                    await asyncio.sleep(0.001)
+
+                modem.async_load_standard = _slow_load
+                modem.before_answer = _before_answer
+                calls = [modem.aldb.async_write(), modem.aldb.async_load(refresh=True)]
+                results = await asyncio.gather(*(calls[::-1] if load_first else calls))
+                assert (2, 0) in results
+                assert self._list_of(modem) == modem.all_data == []
+                assert not modem.aldb.pending_changes
 
 
 class TestImReadManagerFind(unittest.TestCase):
