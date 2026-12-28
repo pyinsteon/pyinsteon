@@ -25,6 +25,9 @@ class ModemALDB(ALDBBase):
     modem.aldb.load: Triggers the loading of the ALDB.
     """
 
+    # Every command waits three minutes for a modem that does not answer
+    _max_unanswered_writes = 1
+
     def __init__(self, address, version=EngineVersion.UNKNOWN, mem_addr=0x1FFF):
         """Init the ModemALDB."""
 

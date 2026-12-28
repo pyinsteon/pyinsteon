@@ -32,6 +32,8 @@ HWM_RECORD = ALDBRecord(
 class ALDBBase(ABC):
     """Represents a base class for a device All-Link database."""
 
+    _max_unanswered_writes = MAX_UNANSWERED_WRITES
+
     def __init__(
         self,
         address,
@@ -355,12 +357,14 @@ class ALDBBase(ABC):
                 rec_to_write.mem_addr
             ].is_exact_match(rec_to_write):
                 result = ResponseStatus.SUCCESS
-            elif unanswered < MAX_UNANSWERED_WRITES:
+            elif unanswered < self._max_unanswered_writes:
                 self._writing_mem_addr = rec_to_write.mem_addr
                 try:
                     result = await self._write_manager.async_write(rec_to_write, force)
                 except ALDBWriteException:
                     result = ResponseStatus.FAILURE
+                except asyncio.TimeoutError:
+                    result = ResponseStatus.DEVICE_UNRESPONSIVE
                 # Any answer, also a NAK, shows that the device is still there
                 if result == ResponseStatus.DEVICE_UNRESPONSIVE:
                     unanswered += 1
@@ -396,7 +400,7 @@ class ALDBBase(ABC):
                 failed[dirty_addr] = rec
 
         self._failed_records = failed
-        if unanswered >= MAX_UNANSWERED_WRITES:
+        if unanswered >= self._max_unanswered_writes:
             _LOGGER.warning(
                 "Stopped writing the ALDB of %s: device unreachable, %d records not written",
                 self._address,

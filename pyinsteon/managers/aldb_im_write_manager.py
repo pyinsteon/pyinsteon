@@ -1,6 +1,8 @@
 """Manage the ALDB write process for an Insteon Modem."""
 
+import asyncio
 from collections import Counter
+from contextlib import suppress
 import logging
 from typing import Tuple
 
@@ -269,9 +271,11 @@ class ImWriteManager:
     async def _async_put_back_links(self):
         """Put back the links that were deleted to reach another one."""
         for link in list(self.lost_links):
-            await self._async_modify_or_add(link)
             copies = _count(self._known(link), link)
-            links = await self._async_find_all_links(link, enough=max(copies, 1))
+            links = []
+            with suppress(asyncio.TimeoutError):
+                await self._async_modify_or_add(link)
+                links = await self._async_find_all_links(link, enough=max(copies, 1))
             if _count(links, link):
                 self.lost_links.remove(link)
                 # Identical copies become one link
@@ -313,7 +317,9 @@ class ImWriteManager:
         """Perform the ALDB write action."""
         retries = 0
         response = ResponseStatus.UNSENT
-        while response != ResponseStatus.SUCCESS and retries < max_tries:
+        # A search tells if a change was done that the modem did not answer
+        done = (ResponseStatus.SUCCESS, ResponseStatus.DEVICE_UNRESPONSIVE)
+        while response not in done and retries < max_tries:
             response = await self._write_cmd.async_send(
                 action=action,
                 controller=record.is_controller,

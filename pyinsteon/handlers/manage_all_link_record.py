@@ -11,6 +11,8 @@ from .outbound_base import OutboundHandlerBase
 class ManageAllLinkRecordCommand(OutboundHandlerBase):
     """Command handler for message ID 0x6F Manage All-Link Record."""
 
+    _no_answer_response = ResponseStatus.DEVICE_UNRESPONSIVE
+
     def __init__(self):
         """Init the ManageAllLinkRecordCommand class."""
         super().__init__(topic=MANAGE_ALL_LINK_RECORD)

@@ -20,6 +20,7 @@ class OutboundHandlerBase(InboundHandlerBase):
     """Manage a message chain."""
 
     __meta__ = ABCMeta
+    _no_answer_response = ResponseStatus.FAILURE
 
     def __init__(self, topic, address=None, group=None, message_type=None):
         """Init the MessageManager."""
@@ -61,7 +62,7 @@ class OutboundHandlerBase(InboundHandlerBase):
                     return await self._message_response.get()
             except asyncio.TimeoutError:
                 # Send a FAILURE message if this is running more than 180 seconds
-                return ResponseStatus.FAILURE
+                return self._no_answer_response
 
     async def _async_handle_ack(self, **kwargs):
         """Handle the ACK processing."""

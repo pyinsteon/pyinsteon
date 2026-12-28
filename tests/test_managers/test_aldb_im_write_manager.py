@@ -14,6 +14,7 @@ from pyinsteon.constants import (
     ResponseStatus,
 )
 from pyinsteon.device_types.hub import Hub
+from pyinsteon.handlers.manage_all_link_record import ManageAllLinkRecordCommand
 from pyinsteon.managers.aldb_im_read_manager import ImReadManager
 from pyinsteon.managers.aldb_im_write_manager import ImWriteManager
 
@@ -138,6 +139,10 @@ class _FakeModem:
         self.skip_find = None
         self.before_answer = None
         self.during_write = None
+        self.commands = 0
+        # The commands that are done without an answer and the first that is not done
+        self.unanswered = ()
+        self.unplugged_at = float("inf")
         # A real reader that is replaced leaves its topic behind for other tests
         with patch("pyinsteon.aldb.modem_aldb.ImReadManager"):
             self.aldb = Hub(random_address(), 0x03, 0x33, 0xA5).aldb
@@ -151,6 +156,11 @@ class _FakeModem:
         """Answer a request for information if the modem is there."""
         return ResponseStatus.FAILURE if self.is_silent else ResponseStatus.SUCCESS
 
+    def _is_unanswered(self):
+        """Count a command and return True if it gets no answer."""
+        self.commands += 1
+        return self.commands in self.unanswered or self.commands >= self.unplugged_at
+
     async def async_load_standard(self):
         """Yield all links in the order of the memory."""
         for link in self.links:
@@ -159,6 +169,8 @@ class _FakeModem:
     async def async_find(self, target, group):
         """Yield the links with this target and group."""
         self.searches += 1
+        if self._is_unanswered():
+            raise asyncio.TimeoutError
         for index, link in enumerate(self._find(target, group)):
             if index == self.skip_find:
                 # The answer got lost and the modem goes on with the next link
@@ -170,7 +182,14 @@ class _FakeModem:
     def _find(self, target, group):
         return [ln for ln in self.links if (ln.target, ln.group) == (target, group)]
 
-    async def async_send(self, action, controller, group, target, data1, **kwargs):
+    async def async_send(self, **kwargs):
+        """Do a command, also if its answer is lost."""
+        is_unanswered = self._is_unanswered()
+        if self.commands < self.unplugged_at:
+            result = await self._async_do(**kwargs)
+        return ResponseStatus.DEVICE_UNRESPONSIVE if is_unanswered else result
+
+    async def _async_do(self, action, controller, group, target, data1, **kwargs):
         """Delete, change or add a link like the modem does."""
         during_write, self.during_write = self.during_write, None
         if during_write:
@@ -1105,6 +1124,71 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
                 assert self._list_of(modem) == modem.all_data
                 assert not aldb.pending_changes
 
+    @async_case
+    async def test_silent_modem_ends_the_write(self):
+        """A write ends at the first search without an answer and keeps its changes."""
+        modem = await self._modem(RESP, CTRL, UNRELATED)
+        modem.aldb.remove(TOP)
+        modem.aldb.modify(TOP - 8, data1=9)
+        modem.aldb.modify(TOP - 16, group=9)
+        modem.unplugged_at = 1
+        assert await modem.aldb.async_write() == (0, 3)
+        assert modem.commands == 1
+        assert len(modem.aldb.pending_changes) == 3
+        modem.unplugged_at = 1000
+        assert await modem.aldb.async_write() == (3, 0)
+        assert modem.all_data == [(True, 1, OLD, 9, 2, 3), (True, 9, *UNRELATED[2:])]
+
+    @async_case
+    async def test_modem_is_unplugged_during_a_write(self):
+        """No link is lost, whenever the modem stops answering."""
+        for change, expected in (
+            (None, []),
+            ({"data1": 9}, [(True, 1, OLD, 9, 2, 3)]),
+            ({"group": 9}, [(True, 9, *CTRL[2:])]),
+            ({"controller": False, "group": 9}, [(False, 9, *CTRL[2:])]),
+        ):
+            expected = sorted([RESP, UNRELATED, *expected])
+            for number in range(1, 100):
+                # The last command can be done without an answer
+                for is_done in (False, True):
+                    with self.subTest(change=change, number=number, is_done=is_done):
+                        modem = await self._modem(RESP, CTRL, UNRELATED)
+                        if change:
+                            modem.aldb.modify(TOP - 8, **change)
+                        else:
+                            modem.aldb.remove(TOP - 8)
+                        modem.unanswered = (number,)
+                        modem.unplugged_at = number + is_done
+                        result = await modem.aldb.async_write()
+                        # The links on the way are tried to be put back
+                        assert modem.commands <= number + 3
+                        assert bool(result[1]) == bool(modem.aldb.pending_changes)
+                        modem.unanswered, modem.unplugged_at = (), 1000
+                        assert (await modem.aldb.async_write())[1] == 0
+                        assert modem.all_data == self._list_of(modem) == expected
+                if result == (1, 0):
+                    break
+
+    @async_case
+    async def test_one_answer_is_missing(self):
+        """A change without an answer is not done twice or forgotten."""
+        for links, expected in (
+            ((CTRL, CTRL), [CTRL]),
+            ((RESP, CTRL), [RESP]),
+            ((RESP, CTRL, CTRL), [CTRL, RESP]),
+        ):
+            for number in range(1, 20):
+                with self.subTest(links=len(links), number=number):
+                    modem = await self._modem(*links)
+                    modem.aldb.remove(TOP - 8)
+                    modem.unanswered = (number,)
+                    while modem.aldb.pending_changes:
+                        await modem.aldb.async_write()
+                        assert modem.commands < 100
+                    assert modem.all_data == sorted(expected)
+                    assert self._list_of(modem) == sorted(expected)
+
 
 class TestImReadManagerFind(unittest.TestCase):
     """Test the search for links in the modem."""
@@ -1181,6 +1265,33 @@ class TestImReadManagerFind(unittest.TestCase):
             for link in links:
                 assert await anext(find) == link
                 await asyncio.sleep(0.03)
+
+    @async_case
+    async def test_no_answer(self):
+        """A search ends if the modem does not answer, also after the first link."""
+        with patch("pyinsteon.handlers.outbound_base.MSG_TIME", 0.01):
+            no_answer = await ManageAllLinkRecordCommand().async_send(
+                ManageAllLinkRecordAction.FIND_FIRST, False, 1, Address(OLD)
+            )
+        for found in range(3):
+            with self.subTest(found=found):
+                manager = self._manager()
+                sent = []
+
+                async def _async_send(
+                    manager=manager, found=found, sent=sent, **kwargs
+                ):
+                    sent.append(kwargs)
+                    if len(sent) > found:
+                        return no_answer
+                    manager._record_queue.put_nowait(_link(True, 1, OLD))
+                    return ResponseStatus.SUCCESS
+
+                manager._find_cmd.async_send.side_effect = _async_send
+                with self.assertRaises(asyncio.TimeoutError):
+                    async for _ in manager.async_find(Address(OLD), 1):
+                        pass
+                assert len(sent) == found + 1
 
 
 if __name__ == "__main__":

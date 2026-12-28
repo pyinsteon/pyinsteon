@@ -183,6 +183,8 @@ class ImReadManager:
                 bit5=0,
                 bit4=0,
             )
+            if response == ResponseStatus.DEVICE_UNRESPONSIVE:
+                raise asyncio.TimeoutError("The modem does not answer")
             if response == ResponseStatus.SUCCESS:
                 try:
                     async with async_timeout.timeout(TIMEOUT):
@@ -276,6 +278,8 @@ class ImReadManager:
                 bit5=0,
                 bit4=0,
             )
+            if response == ResponseStatus.DEVICE_UNRESPONSIVE:
+                raise asyncio.TimeoutError("The modem does not answer")
             if response == ResponseStatus.SUCCESS:
                 try:
                     async with async_timeout.timeout(TIMEOUT):
