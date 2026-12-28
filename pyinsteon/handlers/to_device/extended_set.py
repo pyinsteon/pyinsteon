@@ -41,6 +41,7 @@ class ExtendedSetCommand(DirectCommandHandlerBase):
         data13=0,
         data14=0,
         priority=5,
+        crc=False,
     ):
         """Send Get Operating Flags message asyncronously."""
         data2 = data2 if data2 is not None else self._data2
@@ -48,7 +49,7 @@ class ExtendedSetCommand(DirectCommandHandlerBase):
         loc = locals()
         for item in range(3, 15):
             kwargs[f"data{item}"] = int(loc[f"data{item}"])
-        return await super().async_send(cmd2=self._cmd2, priority=5, **kwargs)
+        return await super().async_send(cmd2=self._cmd2, priority=5, crc=crc, **kwargs)
 
     @ack_handler
     async def async_handle_ack(self, cmd1, cmd2, user_data):

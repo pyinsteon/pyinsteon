@@ -2,12 +2,15 @@
 
 import asyncio
 from collections import namedtuple
+from datetime import datetime
 import logging
 
 from ..address import Address
 from ..constants import ResponseStatus, ThermostatMode
+from ..data_types.user_data import UserData
 from ..handlers.from_device.ext_get_response import ExtendedGetResponseHandler
 from ..handlers.to_device.extended_get import ExtendedGetCommand
+from ..handlers.to_device.extended_set import ExtendedSetCommand
 from ..utils import (
     bit_is_set,
     calc_thermostat_mode,
@@ -57,6 +60,7 @@ class GetThermostatStatus:
         self._set_point_response = ExtendedGetResponseHandler(
             self._address, cmd2=0x00, data1=0x00, data2=0x01, data3=0x01
         )
+        self._status_data = {}
         self._response_status = asyncio.Queue()
         self._response_set_point = asyncio.Queue()
         self._status_response.subscribe(self._status_received)
@@ -76,6 +80,35 @@ class GetThermostatStatus:
         status1 = await self._status()
         status2 = await self._set_point()
         return multiple_status(status1, status2)
+
+    async def async_set_day_time(self):
+        """Set the day of the week and the time."""
+        # The same message sets the mode and the set points, so send them back
+        response = await self._status()
+        if response != ResponseStatus.SUCCESS:
+            return response
+        data = self._status_data
+        status = UserData({f"d{item}": data[f"data{item}"] for item in range(2, 13)})
+        status["d1"] = 0x01
+        status.set_crc(0x2E, 0x02)
+        if (status["d13"], status["d14"]) != (data["data13"], data["data14"]):
+            _LOGGER.error(
+                "%s: Time not set, the thermostat status has no valid CRC",
+                self._address,
+            )
+            return ResponseStatus.FAILURE
+
+        now = datetime.now()
+        command = ExtendedSetCommand(
+            self._address, cmd2=0x02, data1=0x02, data2=now.isoweekday() % 7
+        )
+        return await command.async_send(
+            data3=now.hour,
+            data4=now.minute,
+            data5=now.second,
+            **{f"data{item}": data[f"data{item}"] for item in range(6, 13)},
+            crc=True,
+        )
 
     def subscribe_status(self, listener, force_strong_ref=False):
         """Subscribe to status updates."""
@@ -144,6 +177,7 @@ class GetThermostatStatus:
 
     def _status_received(self, group, data):
         """Notify the read process that the resonse was received."""
+        self._status_data = data
         self._response_status.put_nowait(ResponseStatus.SUCCESS)
         day = data["data2"]
         hour = data["data3"]

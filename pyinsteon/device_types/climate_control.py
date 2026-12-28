@@ -1,6 +1,6 @@
 """Thermostat device types."""
 
-from datetime import datetime
+import asyncio
 import logging
 
 from ..aldb.aldb import ALDB
@@ -92,6 +92,7 @@ class ClimateControl_Thermostat(Device):
             model=model,
         )
         self._aldb = ALDB(self._address, mem_addr=0x1FFF)
+        self._settings_lock = asyncio.Lock()
 
     async def async_status(self, group=None):
         """Get the status of the device."""
@@ -100,12 +101,18 @@ class ClimateControl_Thermostat(Device):
     async def async_set_cool_set_point(self, temperature):
         """Set the cool set point."""
         temperature = max(1, min(temperature, 127))
-        return await self._handlers["cool_set_point_command"].async_send(temperature)
+        async with self._settings_lock:
+            return await self._handlers["cool_set_point_command"].async_send(
+                temperature
+            )
 
     async def async_set_heat_set_point(self, temperature):
         """Set the cool set point."""
         temperature = max(1, min(temperature, 127))
-        return await self._handlers["heat_set_point_command"].async_send(temperature)
+        async with self._settings_lock:
+            return await self._handlers["heat_set_point_command"].async_send(
+                temperature
+            )
 
     async def async_set_humidity_high_set_point(self, humidity):
         """Set the humidity high set point."""
@@ -129,7 +136,8 @@ class ClimateControl_Thermostat(Device):
 
     async def async_set_mode(self, thermostat_mode):
         """Set the thermostat mode."""
-        return await self._handlers["mode_command"].async_send(thermostat_mode)
+        async with self._settings_lock:
+            return await self._handlers["mode_command"].async_send(thermostat_mode)
 
     async def async_set_master(self, master):
         """Set the thermostat master mode."""
@@ -141,14 +149,9 @@ class ClimateControl_Thermostat(Device):
 
     async def async_set_day_time(self):
         """Set the thermostat day of the week and time."""
-        curr_time = datetime.now()
-        day = 0 if curr_time.weekday() == 6 else curr_time.weekday() + 1
-        set_time_command = ExtendedSetCommand(
-            self._address, cmd2=0x02, data1=0x02, data2=day
-        )
-        return await set_time_command.async_send(
-            data3=curr_time.hour, data4=curr_time.minute, data5=curr_time.second
-        )
+        # This reads the settings and sends them back, so they must not change meanwhile
+        async with self._settings_lock:
+            return await self._managers[STATUS_COMMAND].async_set_day_time()
 
     async def async_add_default_links(self):
         """Add the default links between the modem and the device."""
