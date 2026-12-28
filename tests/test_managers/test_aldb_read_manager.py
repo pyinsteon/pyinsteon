@@ -447,3 +447,24 @@ class TestAldbReadManager(unittest.TestCase):
 
         assert record is None
         assert len(sends) == RETRIES_ONE_MAX
+
+    @async_case
+    async def test_timer_does_not_cancel_the_caller(self):
+        """Test the caller can take longer for a record than the reader waits."""
+        mgr = ALDBReadManager(address=random_address(), first_record=0x0FFF)
+        records = gen_records(3)
+
+        async def _send(mem_addr, num_recs):
+            for record in records:
+                mgr._record_queue.put_nowait(record)
+            return ResponseStatus.SUCCESS
+
+        mgr._read_handler.async_send = _send
+        received = []
+        with patch.object(aldb_read_manager, "TIMER_RECORD", 0.1):
+            async for record in mgr.async_read():
+                received.append(record)
+                await asyncio.sleep(0.2)
+                if record.is_high_water_mark:
+                    break
+        assert received == records

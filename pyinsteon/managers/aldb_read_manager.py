@@ -301,8 +301,9 @@ class ALDBReadManager:
                             found_end = True
                         else:
                             mem_addr = record.mem_addr
-                        yield record
-                        await asyncio.sleep(0.05)
+                    # Not inside the timer, which would cancel the caller's work
+                    yield record
+                    await asyncio.sleep(0.05)
             except asyncio.TimeoutError:
                 if found_end and not found_first:
                     # The load asks where the list starts
