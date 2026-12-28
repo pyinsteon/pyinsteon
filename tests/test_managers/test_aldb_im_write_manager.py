@@ -368,6 +368,130 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
         assert modem.all_data == sorted([CTRL, (True, 9, OLD, 4, 5, 6)])
 
     @async_case
+    async def test_new_group_or_target(self):
+        """The old link does not stay in the modem next to the new one."""
+        for controller in (True, False):
+            for group, target, data1 in ((2, OLD, 1), (1, NEW, 1), (2, NEW, 9)):
+                with self.subTest(controller=controller, group=group, target=target):
+                    other = (not controller, 1, OLD, 4, 5, 6)
+                    modem = await self._modem(
+                        other, (controller, 1, OLD, 1, 2, 3), UNRELATED
+                    )
+                    modem.aldb.modify(TOP - 8, group=group, target=target, data1=data1)
+                    assert await modem.aldb.async_write() == (1, 0)
+                    changed = (controller, group, target, data1, 2, 3)
+                    assert modem.all_data == sorted([other, changed, UNRELATED])
+
+    @async_case
+    async def test_links_that_trade_places(self):
+        """A link that took the place of an old one is not deleted (guard)."""
+        for controller in (True, False):
+            for data3 in (3, 4):
+                for groups in ((2, 1), (2, 3), (3, 1)):
+                    with self.subTest(
+                        controller=controller, data3=data3, groups=groups
+                    ):
+                        modem = await self._modem(
+                            (controller, 1, OLD, 1, 2, 3),
+                            (controller, 2, OLD, 1, 2, data3),
+                        )
+                        modem.aldb.modify(TOP, group=groups[0])
+                        modem.aldb.modify(TOP - 8, group=groups[1])
+                        assert await modem.aldb.async_write() == (2, 0)
+                        assert modem.all_data == sorted(
+                            [
+                                (controller, groups[0], OLD, 1, 2, 3),
+                                (controller, groups[1], OLD, 1, 2, data3),
+                            ]
+                        )
+
+    @async_case
+    async def test_link_that_replaces_a_removed_one(self):
+        """The changed link stays if the link it overwrote is removed as well."""
+        for data3 in (3, 4):
+            for first in (0, 1):
+                for change in ({"group": 2}, {"group": 2, "controller": False}):
+                    with self.subTest(data3=data3, first=first, change=change):
+                        controller = change.get("controller", True)
+                        links = [
+                            (True, 1, OLD, 1, 2, 3),
+                            (controller, 2, OLD, 1, 2, data3),
+                        ]
+                        modem = await self._modem(links[first], links[1 - first])
+                        modem.aldb.modify(TOP - 8 * first, **change)
+                        modem.aldb.remove(TOP - 8 * (1 - first))
+                        assert await modem.aldb.async_write() == (2, 0)
+                        assert modem.all_data == [(controller, 2, OLD, 1, 2, 3)]
+
+    @async_case
+    async def test_links_that_become_the_same_link(self):
+        """The modem keeps only the last one, and other changes still work."""
+        for data1 in (None, 9):
+            for removed in (False, True):
+                with self.subTest(data1=data1, removed=removed):
+                    modem = await self._modem(
+                        (True, 1, OLD, 1, 2, 3), (True, 2, OLD, 1, 2, 4), RESP_2
+                    )
+                    modem.aldb.modify(TOP, group=2)
+                    if data1:
+                        modem.aldb.modify(TOP - 8, data1=data1)
+                    if removed:
+                        modem.aldb.remove(TOP - 16)
+                    else:
+                        modem.aldb.modify(TOP - 16, group=4)
+                    changes = len(modem.aldb.pending_changes)
+                    assert await modem.aldb.async_write() == (changes, 0)
+                    left = [(True, 2, OLD, *((data1, 2, 4) if data1 else (1, 2, 3)))]
+                    if not removed:
+                        left.append((False, 4, *RESP_2[2:]))
+                    assert modem.all_data == sorted(left)
+
+    @async_case
+    async def test_links_that_trade_directions(self):
+        """Both links are still there if each one takes the direction of the other."""
+        links = [(True, 1, OLD, 1, 2, 3), (False, 1, OLD, 1, 2, 3)]
+        modem = await self._modem(*links)
+        modem.aldb.modify(TOP, controller=False)
+        modem.aldb.modify(TOP - 8, controller=True)
+        assert await modem.aldb.async_write() == (2, 0)
+        assert modem.all_data == sorted(links)
+
+    @async_case
+    async def test_new_group_for_one_of_two_copies(self):
+        """The other copy of the link stays."""
+        modem = await self._modem(CTRL, CTRL)
+        modem.aldb.modify(TOP, group=2)
+        assert await modem.aldb.async_write() == (1, 0)
+        assert modem.all_data == sorted([CTRL, (True, 2, OLD, 1, 2, 3)])
+
+    @async_case
+    async def test_new_group_fails(self):
+        """The old link stays until the new one is there, and a new try finishes it."""
+        changed = (True, 2, OLD, 1, 2, 3)
+        for refuse_delete in (False, True):
+            with self.subTest(refuse_delete=refuse_delete):
+                modem = await self._modem(CTRL, UNRELATED)
+                modem.aldb.modify(TOP, group=2)
+
+                async def _before_answer(count):
+                    return ResponseStatus.FAILURE
+
+                modem.refuse_changes = not refuse_delete
+                modem.before_answer = _before_answer
+                assert await modem.aldb.async_write() == (0, 1)
+                left = (
+                    [CTRL, changed, UNRELATED] if refuse_delete else [CTRL, UNRELATED]
+                )
+                assert modem.all_data == sorted(left)
+                assert list(modem.aldb.pending_changes) == [TOP]
+
+                modem.refuse_changes = False
+                modem.before_answer = None
+                assert await modem.aldb.async_write() == (1, 0)
+                assert modem.all_data == sorted([changed, UNRELATED])
+                assert not modem.aldb.pending_changes
+
+    @async_case
     async def test_identical_links(self):
         """Only one of two identical links is deleted, also without an answer."""
         for lost_answer in (False, True):
@@ -703,6 +827,102 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
         modem.aldb.remove(TOP)
         assert await modem.aldb.async_write() == (1, 0)
         assert modem.deletes == 1
+
+    @async_case
+    async def test_silent_after_a_change(self):
+        """The old link counts as deleted only if the modem still answers."""
+        modem = await self._modem(CTRL)
+        find = modem.async_find
+
+        async def _find(target, group):
+            if not modem.is_silent:
+                async for link in find(target, group):
+                    yield link
+
+        async def _before_answer(count):
+            modem.is_silent = True
+            return ResponseStatus.FAILURE
+
+        modem.async_find = _find
+        modem.before_answer = _before_answer
+        modem.aldb.modify(TOP, group=2)
+        assert await modem.aldb.async_write() == (0, 1)
+        assert len(modem.links) == 2
+
+        modem.before_answer, modem.is_silent = None, False
+        assert await modem.aldb.async_write() == (1, 0)
+        assert modem.all_data == [(True, 2, *CTRL[2:])]
+
+    @async_case
+    async def test_copy_after_a_link_was_replaced(self):
+        """An identical copy is still deleted after another link was replaced."""
+        moved = (False, 2, *RESP[2:])
+        modem = await self._modem(RESP, moved, moved)
+        modem.aldb.modify(TOP, group=2)
+        assert await modem.aldb.async_write() == (1, 0)
+        assert self._list_of(modem) == modem.all_data == [moved, moved]
+
+        modem.aldb.remove(TOP - 16)
+        assert await modem.aldb.async_write() == (1, 0)
+        assert self._list_of(modem) == modem.all_data == [moved]
+
+    @async_case
+    async def test_replaced_link_is_removed_after_a_failure(self):
+        """The new link stays if its old one can't be deleted at first."""
+        moved = (False, 2, *RESP[2:])
+        modem = await self._modem(RESP, moved)
+        modem.aldb.modify(TOP, group=2)
+        modem.aldb.remove(TOP - 8)
+
+        async def _before_answer(count):
+            return ResponseStatus.FAILURE
+
+        modem.before_answer = _before_answer
+        assert await modem.aldb.async_write() == (1, 1)
+        assert moved in modem.all_data
+
+        modem.before_answer = None
+        assert await modem.aldb.async_write() == (1, 0)
+        assert self._list_of(modem) == modem.all_data == [moved]
+
+    @async_case
+    async def test_change_of_a_link_that_is_gone(self):
+        """The change does not replace another link that the list knows."""
+        similar = (*RESP[:3], 11, 12, 13)
+        modem = await self._modem(similar, RESP)
+        modem.links.pop(1)
+        modem.aldb.modify(TOP - 8, data1=9)
+        assert await modem.aldb.async_write() == (0, 1)
+        assert modem.all_data == [similar]
+
+    @async_case
+    async def test_copy_that_could_not_be_removed_at_first(self):
+        """One of two copies stays if they become one while a removal is pending."""
+        behind = (*RESP[:3], 11, 12, 13)
+        modem = await self._modem(RESP, RESP, behind)
+        modem.aldb.remove(TOP - 8)
+        modem.aldb.modify(TOP - 16, group=3)
+
+        find = modem.async_find
+
+        async def _find(target, group):
+            # The delete fails, and the answer to the next search is lost as well
+            if modem.is_silent:
+                modem.is_silent = False
+                return
+            async for link in find(target, group):
+                yield link
+
+        async def _before_answer(count):
+            modem.is_silent = count == 1
+            return ResponseStatus.FAILURE if count == 1 else None
+
+        modem.async_find = _find
+        modem.before_answer = _before_answer
+        assert await modem.aldb.async_write() == (1, 1)
+        assert await modem.aldb.async_write() == (1, 0)
+        expected = sorted([RESP, (False, 3, *behind[2:])])
+        assert self._list_of(modem) == modem.all_data == expected
 
     @async_case
     async def test_copy_that_is_not_in_the_list(self):

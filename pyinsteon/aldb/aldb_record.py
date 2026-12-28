@@ -34,6 +34,7 @@ class ALDBRecord:
         self._bit5 = bit5
         self._bit4 = bit4
         self.changed_from = None
+        self.overwritten = False
 
     def __str__(self):
         """Return the string representation of an ALDB record."""
@@ -257,6 +258,10 @@ class ALDBRecord:
     def is_same_link(self, rec) -> bool:
         """Return True if the links have the same content, including all data."""
         return self.is_exact_match(rec, test_in_use=False) and self.data3 == rec.data3
+
+    def is_same_slot(self, rec) -> bool:
+        """Return True if the modem replaces one of the links with the other."""
+        return (self.mode, self.group, self.target) == (rec.mode, rec.group, rec.target)
 
 
 def new_aldb_record_from_existing(rec: ALDBRecord, **kwargs):

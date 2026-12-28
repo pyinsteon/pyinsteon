@@ -265,6 +265,7 @@ class ALDBBase(ABC):
             raise IndexError("Memory location not found.")
 
         new_rec = new_aldb_record_from_existing(rec, in_use=False)
+        new_rec.changed_from = rec
         self._add_dirty_record(new_rec)
 
     def modify(

@@ -116,6 +116,23 @@ class ModemALDB(ALDBBase):
             lost = self._keep_lost_links()
         return success, failed + lost
 
+    def drop_overwritten(self, link):
+        """Drop a link from the list that the modem has replaced with another one."""
+        copies = [
+            rec for _, rec in self.items() if rec.is_in_use and rec.is_same_link(link)
+        ]
+        if not copies:
+            return
+        # If a change of this link is pending, it must not delete the copy that is left
+        pending = [change.changed_from for change in self._dirty_records.values()]
+        dropped = next(
+            (rec for rec in copies if any(rec is old_rec for old_rec in pending)),
+            copies[0],
+        )
+        dropped.overwritten = True
+        self._records.pop(dropped.mem_addr)
+        self._notify_change(dropped, force_delete=True)
+
     def _unused_mem_addr(self) -> int:
         """Return a memory address below all links and pending changes."""
         used = [self._mem_addr + 8, *self._records, *self._dirty_records]

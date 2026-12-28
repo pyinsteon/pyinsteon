@@ -53,10 +53,13 @@ class ImWriteManager:
         if self.lost_links:
             return ResponseStatus.FAILURE
 
+        # An edit can turn a link off and change its data, but the modem has the old data
+        old_record = record.changed_from or record
         if record.is_in_use:
             return await self._async_write_change_standard(record)
-        # An edit can turn a link off and change its data, but the modem has the old data
-        return await self._async_write_delete_standard(record.changed_from or record)
+        if old_record.overwritten:
+            return ResponseStatus.SUCCESS
+        return await self._async_write_delete_standard(old_record)
 
     async def async_write_record(self, record: ALDBRecord):
         """Write to EEPROM."""
@@ -86,23 +89,56 @@ class ImWriteManager:
         """Write a changed record."""
         # Another link can have the memory address since the last load
         old_record = record.changed_from
+        if old_record and (old_record.overwritten or not old_record.is_in_use):
+            old_record = None
+        is_new = not old_record or not old_record.is_same_slot(record)
 
         # Cannot change a controller to a responder or vise versa so delete first
-        if (
-            old_record
-            and old_record.is_in_use
-            and old_record.is_controller != record.is_controller
-        ):
+        flipped = old_record and old_record.is_controller != record.is_controller
+        is_gone = not old_record or not is_new
+        if flipped:
             result = await self._async_write_delete_standard(old_record)
             if self.lost_links:
                 return ResponseStatus.FAILURE
-            # The change can go on only if the old link is already gone
-            if result != ResponseStatus.SUCCESS and _count(
+            is_gone = result == ResponseStatus.SUCCESS
+            if not is_gone and _count(
                 await self._async_find_links(old_record), old_record
             ):
                 return result
 
-        return await self._async_modify_or_add(record)
+        # The modem replaces the first link with the same group, target and mode
+        replaced = None
+        if not is_new or any(rec.is_same_slot(record) for rec in self._known(record)):
+            links = await self._async_find_all_links(record)
+            links = [rec for rec in links if rec.is_same_slot(record)]
+            if is_new:
+                replaced = next(iter(links), None)
+            elif (
+                links
+                and not links[0].is_same_link(old_record)
+                and (len(links) > 1 or _count(self._known(record), links[0]))
+            ):
+                _LOGGER.error(
+                    "Cannot change a link of the modem with group %d and device %s: "
+                    "the modem would replace another link with this group and device",
+                    record.group,
+                    record.target,
+                )
+                return ResponseStatus.FAILURE
+        result = await self._async_modify_or_add(record)
+        if result != ResponseStatus.SUCCESS:
+            return result
+        if replaced:
+            self._aldb.drop_overwritten(replaced)
+
+        # The modem keeps the old link if the group or target is new. It is deleted
+        # last, so that no link is lost if something fails.
+        if not is_gone and not flipped:
+            result = await self._async_write_delete_standard(old_record)
+            is_gone = result == ResponseStatus.SUCCESS
+        if is_gone or await self._async_is_gone(old_record):
+            return ResponseStatus.SUCCESS
+        return ResponseStatus.FAILURE
 
     async def _async_modify_or_add(self, record) -> ResponseStatus:
         """Replace the first link with the same group, target and mode or add one."""
@@ -238,6 +274,9 @@ class ImWriteManager:
             links = await self._async_find_all_links(link, enough=max(copies, 1))
             if _count(links, link):
                 self.lost_links.remove(link)
+                # Identical copies become one link
+                for _ in range(copies - _count(links, link)):
+                    self._aldb.drop_overwritten(link)
                 continue
             _LOGGER.error(
                 "The modem lost its %s link with group %d and device %s. "
