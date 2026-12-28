@@ -1,6 +1,7 @@
 """Insteon Modem ALDB Read Manager."""
 
 import asyncio
+from collections import Counter
 import logging
 
 import async_timeout
@@ -23,6 +24,34 @@ RETRIES = 3
 RETRY_WAIT = 0.5
 
 
+def _content(record):
+    """Return all that the modem stores about a link."""
+    return (
+        record.is_controller,
+        record.group,
+        record.target,
+        record.data1,
+        record.data2,
+        record.data3,
+    )
+
+
+def _add_missing(records, found):
+    """Insert the links that only `found` has, in the order of the modem."""
+    missing = Counter(map(_content, found)) - Counter(map(_content, records))
+    position = 0
+    for record in found:
+        link = _content(record)
+        if missing[link]:
+            missing[link] -= 1
+            records.insert(position, record)
+            position += 1
+        else:
+            later = [_content(rec) for rec in records[position:]]
+            if link in later:
+                position += later.index(link) + 1
+
+
 class ImReadManager:
     """Insteon Modem ALDB Read Manager."""
 
@@ -43,15 +72,72 @@ class ImReadManager:
         self._record_queue = asyncio.Queue()
 
     async def async_load_standard(self):
-        """Load the Insteon Modem ALDB using standard method."""
+        """Load the Insteon Modem ALDB using standard method.
+
+        Raises `TimeoutError` after the last record if the list is not complete.
+        """
+        records = []
+        for _ in range(RETRIES):
+            found, count = await self._async_read_links()
+            if len(found) != count:
+                # Another read rarely misses the same link
+                _add_missing(records, found)
+                found = records
+            if len(found) == count:
+                for record in found:
+                    yield record
+                return
+        for record in records:
+            yield record
+        raise asyncio.TimeoutError("the modem did not send all links")
+
+    async def _async_read_links(self):
+        """Read the links once.
+
+        Returns the links that arrived and the number of links that the modem has, or
+        `None` if that is not known.
+        """
         self._clear_read_queue()
-        record = await self.async_get_first_all_link_record()
-        if record:
-            yield record
-        else:
-            return
-        async for record in self.async_get_next_all_link_records():
-            yield record
+        records = []
+        count = 0
+        missed = 0
+        handler = self._get_first_handler
+        retries = RETRIES
+        while retries:
+            response = await handler.async_send()
+            _LOGGER.debug("Get link response: %s", response)
+            if response == ResponseStatus.DEVICE_UNRESPONSIVE:
+                return records, None
+            if response != ResponseStatus.SUCCESS:
+                retries -= 1
+                continue
+            # The modem goes on to the next link also if this one arrives late or never
+            count += 1
+            handler = self._get_next_handler
+            retries = RETRIES
+            record = await self._async_next_queued()
+            if record:
+                records.append(record)
+                missed = 0
+                continue
+            missed += 1
+            if missed == RETRIES:
+                return records, None
+
+        while len(records) < count or not self._record_queue.empty():
+            record = await self._async_next_queued()
+            if not record:
+                break
+            records.append(record)
+        return records, count
+
+    async def _async_next_queued(self):
+        """Return the next record or `None` if there is none in time."""
+        try:
+            async with async_timeout.timeout(TIMEOUT):
+                return await self._record_queue.get()
+        except asyncio.TimeoutError:
+            return None
 
     async def async_get_first_all_link_record(self):
         """Get the first All-Link database record."""
@@ -64,31 +150,8 @@ class ImReadManager:
             retries -= 1
 
         if response == ResponseStatus.SUCCESS:
-            try:
-                async with async_timeout.timeout(TIMEOUT):
-                    return await self._record_queue.get()
-            except asyncio.TimeoutError:
-                pass
+            return await self._async_next_queued()
         return None
-
-    async def async_get_next_all_link_records(self):
-        """Get the next All-Link database record."""
-        self._clear_read_queue()
-        retries = 3
-        result = None
-        while retries:
-            result = await self._get_next_handler.async_send()
-            retries -= 1
-
-            if result == ResponseStatus.SUCCESS:
-                try:
-                    async with async_timeout.timeout(TIMEOUT):
-                        yield await self._record_queue.get()
-                except asyncio.TimeoutError:
-                    pass
-                else:
-                    retries = 3
-        return
 
     async def async_find(self, target, group):
         """Find one or more ALDB records."""

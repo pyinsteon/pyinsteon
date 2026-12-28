@@ -1,5 +1,6 @@
 """All-Link database for an Insteon Modem."""
 
+import asyncio
 import logging
 
 from .. import pub
@@ -30,6 +31,7 @@ class ModemALDB(ALDBBase):
         super().__init__(address, version, mem_addr, write_manager=ImWriteManager)
 
         self._read_write_mode = ReadWriteMode.UNKNOWN
+        self._is_complete = False
         # If we are not the first modem, don't subscribe to
         mgr = pub.getDefaultTopicMgr()
         topic = mgr.getTopic(ALL_LINK_RECORD_RESPONSE, okIfNone=True)
@@ -85,7 +87,12 @@ class ModemALDB(ALDBBase):
         if self._read_write_mode == ReadWriteMode.EEPROM:
             await self._async_load_eeprom()
         else:
-            await self._async_load_standard()
+            self._is_complete = False
+            try:
+                await self._async_load_standard()
+                self._is_complete = True
+            except asyncio.TimeoutError as ex:
+                _LOGGER.warning("Modem %s ALDB is incomplete: %s", self._address, ex)
         self.set_load_status()
 
         return self._status
@@ -149,5 +156,5 @@ class ModemALDB(ALDBBase):
     def _is_loaded(self):
         """Calculate the AlDB load status."""
         if self._read_write_mode == ReadWriteMode.STANDARD:
-            return ALDBStatus.LOADED
+            return self._is_complete
         return super()._is_loaded()
