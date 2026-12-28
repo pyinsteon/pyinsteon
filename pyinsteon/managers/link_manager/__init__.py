@@ -214,13 +214,17 @@ async def async_unlink_devices(
     failed_1 = 0
     failed_2 = 0
 
-    for rec in device1.aldb.find(target=addr2, group=group):
+    records = list(device1.aldb.find(target=addr2, group=group))
+    for rec in records:
         device1.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
+    if records:
         _, failed_1 = await device1.aldb.async_write()
 
     if device2_is_device:
-        for rec in device2.aldb.find(target=addr1, group=group):
+        records = list(device2.aldb.find(target=addr1, group=group))
+        for rec in records:
             device2.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
+        if records:
             _, failed_2 = await device2.aldb.async_write()
 
     if failed_1 or failed_2:

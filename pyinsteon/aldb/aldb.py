@@ -5,10 +5,14 @@ Insteon devices that either respond to or control the current device.
 """
 
 import asyncio
+from copy import copy
+from functools import partial
 import logging
 import time
+from typing import Tuple
 
 from ..constants import ALDBStatus, EngineVersion, ReadWriteMode
+from ..handlers.to_device.get_aldb_delta import GetALDBDeltaCommand
 from ..managers.aldb_read_manager import ALDBReadManager
 from ..managers.device_health import get_health
 from .aldb_base import HWM_RECORD, ALDBBase
@@ -30,6 +34,11 @@ class ALDB(ALDBBase):
     ):
         """Init the ALDB class."""
         super().__init__(address=address, version=version, mem_addr=mem_addr)
+        self._delta_command = GetALDBDeltaCommand(self._address)
+        # The change counter of the device that belongs to the loaded records
+        self._delta = None
+        # A device can start again at 0 after a power loss, so 0 proves nothing
+        self._trust_zero = False
         self._top_mem_addr = mem_addr
         self._read_manager = ALDBReadManager(self._address, self._mem_addr)
 
@@ -39,23 +48,136 @@ class ALDB(ALDBBase):
     ):
         """Load the All-Link Database."""
         waited = self._load_lock.locked()
-        async with self._load_lock:
+        async with self._load_lock, self._write_lock:
             # A background load that lands behind a finished one is redundant.
             # A refresh is not; the caller asked for a fresh read.
             if waited and not refresh and self._status == ALDBStatus.LOADED:
                 return self._status
-            previous_records = dict(self._records) if refresh else {}
+            pending = dict(self._dirty_records)
+            previous_records = dict(self._records)
             previous_status = self._status
             previous_mem_addr = self._mem_addr
-            status = await self._async_load(
-                mem_addr=mem_addr, num_recs=num_recs, refresh=refresh
-            )
-            # A refresh that dies partway must not replace the last good set
-            if refresh and previous_records and status != ALDBStatus.LOADED:
-                self.load_saved_records(
-                    previous_status, previous_records, previous_mem_addr
+            # Without a refresh, records from an earlier read can stay
+            all_new = refresh or not previous_records
+            delta = None
+            if refresh or (
+                all_new and get_health(self._address).can_attempt_maintenance()
+            ):
+                # Asked before the read, so that a change during the read is noticed
+                delta = await self._async_read_delta()
+            status = None
+            try:
+                status = await self._async_load(
+                    mem_addr=mem_addr, num_recs=num_recs, refresh=refresh
                 )
+            finally:
+                # The status is None if the load was cancelled
+                if status == ALDBStatus.LOADED:
+                    self._drop_outdated_changes(pending, previous_records)
+                    if all_new:
+                        self._delta = delta
+                # A refresh that dies partway must not replace the last good set
+                elif previous_records and (
+                    refresh or (status is None and previous_status == ALDBStatus.LOADED)
+                ):
+                    pending = self._dirty_records
+                    self.load_saved_records(
+                        previous_status, previous_records, previous_mem_addr
+                    )
+                    self._dirty_records = pending
+                elif status is None:
+                    self.set_load_status()
             return self._status
+
+    async def _async_reload(self) -> bool:
+        """Read the list again and replace the old one when the new one is complete.
+
+        Others can use the list while a write reloads it, so they must not see a
+        part of it.
+        """
+        # pylint: disable=protected-access
+        loader = copy(self)
+        loader._records = {}
+        loader._dirty_records = {}
+        loader._failed_records = {}
+        loader._dropped_records = {}
+        # Status and link changes are announced for the address, not for the copy
+        loader._update_status = partial(setattr, loader, "_status")
+        loader._notify_change = lambda *args, **kwargs: None
+        if await loader._async_load(refresh=True) != ALDBStatus.LOADED:
+            return False
+        pending = self._dirty_records
+        previous_records = self._records
+        self.load_saved_records(loader.status, loader._records)
+        self._dirty_records = pending
+        self._read_write_mode = loader.read_write_mode
+        # Changes made during the reload are based on the old list as well
+        self._drop_outdated_changes(dict(pending), previous_records)
+        return True
+
+    async def _async_read_delta(self):
+        """Return the change counter of the device or None if there is none."""
+        # Reading a list byte by byte takes too long to do it before a write
+        if self._read_write_mode == ReadWriteMode.PEEK_POKE:
+            return None
+        return await self._delta_command.async_send()
+
+    async def _async_write(self, pending, force) -> Tuple[int, int]:
+        """Write the pending records, but reload first if the device changed."""
+        delta = None
+        if self._still_pending(pending) and self.is_loaded and not force:
+            delta = await self._async_read_delta()
+        if delta is None:
+            return await super()._async_write(pending, force)
+
+        if delta != self._delta or (delta == 0 and not self._trust_zero):
+            if await self._async_reload():
+                self._delta = delta
+            elif self._delta not in (None, delta):
+                _LOGGER.warning(
+                    "Did not write the ALDB of %s: it changed in the device and could not be read. Load the links of the device again before you write",
+                    self._address,
+                )
+                self._failed_records = self._still_pending(pending)
+                return 0, len(self._failed_records)
+            else:
+                self._delta = None
+
+        previous_records = dict(self._records)
+        success, failed = await super()._async_write(pending, force)
+        if not failed and self._delta == delta:
+            await self._async_update_delta(previous_records)
+        return success, failed
+
+    async def _async_update_delta(self, previous_records):
+        """Update the change counter after a write."""
+        written = [
+            rec
+            for mem_addr, rec in self._records.items()
+            if not rec.is_high_water_mark
+            and not rec.is_exact_match(previous_records.get(mem_addr))
+        ]
+        # A device that just lost its last link to the modem may not answer anymore
+        linked = {rec.target for rec in self.find(in_use=True)}
+        if not any(rec.target in linked for rec in written):
+            return
+        delta = await self._async_read_delta()
+        if delta is None:
+            return
+        # The number of a device that does not count stays the same
+        self._trust_zero = delta == self._delta == 0
+        # Any other number can hide a change by someone else
+        if delta not in (self._delta, (self._delta + len(written)) & 0xFF):
+            delta = None
+        self._delta = delta
+
+    def _still_pending(self, pending):
+        """Return the changes that were not cleared, replaced or written since."""
+        return {
+            addr: rec
+            for addr, rec in pending.items()
+            if self._dirty_records.get(addr) is rec
+        }
 
     async def _async_load(
         self, mem_addr: int = 0x00, num_recs: int = 0x00, refresh: bool = False
@@ -77,7 +199,15 @@ class ALDB(ALDBBase):
         for phantom_addr in [addr for addr in self._records if addr > self._mem_addr]:
             self._records.pop(phantom_addr)
         if refresh:
+            # Failed changes were reported to the caller, the others are not sent yet
+            pending = {}
+            for addr, rec in self._dirty_records.items():
+                if self._failed_records.get(addr) is rec:
+                    self._dropped_records[addr] = rec
+                else:
+                    pending[addr] = rec
             self.clear()
+            self._dirty_records = pending
         else:
             # Pop any unused records to make sure we query them
             unused = list(self.find(in_use=False))
@@ -95,9 +225,10 @@ class ALDB(ALDBBase):
                 async for rec in self._read_manager.async_read(
                     mem_addr=0, num_recs=1, read_write_mode=mode
                 ):
-                    if rec.mem_addr <= self._top_mem_addr:
+                    # A lower one can be a late record of a cancelled load
+                    if self._mem_addr < rec.mem_addr <= self._top_mem_addr:
                         self._mem_addr = rec.mem_addr
-                        self._add_record(rec)
+                    self._add_record(rec)
             finally:
                 await self._read_manager.async_stop()
 
@@ -115,6 +246,15 @@ class ALDB(ALDBBase):
                     break
         finally:
             await self._read_manager.async_stop()
+
+        if self._records and self._mem_addr not in self._records:
+            # The device is silent now, so its answer is where the list starts
+            async for rec in self._read_manager.async_read(
+                mem_addr=0, num_recs=1, read_write_mode=mode
+            ):
+                if max(self._records) <= rec.mem_addr <= self._top_mem_addr:
+                    self._mem_addr = rec.mem_addr
+                self._add_record(rec)
 
         ended_in_erased_run = False
         if not self._is_loaded() and self._records:

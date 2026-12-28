@@ -53,20 +53,34 @@ class ModemALDB(ALDBBase):
             return None
 
         waited = self._load_lock.locked()
-        async with self._load_lock:
+        async with self._load_lock, self._write_lock:
             if waited and not refresh and self._status == ALDBStatus.LOADED:
                 return self._status
+            pending = dict(self._dirty_records)
             previous_records = dict(self._records)
             previous_status = self._status
             previous_mem_addr = self._mem_addr
-            status = await self._async_load()
-            # A read that dies partway must not replace the last good set
-            if previous_records and status != ALDBStatus.LOADED:
-                pending = self._dirty_records
-                self.load_saved_records(
-                    previous_status, previous_records, previous_mem_addr
-                )
-                self._dirty_records = pending
+            status = None
+            try:
+                status = await self._async_load()
+            finally:
+                # The status is None if the load was cancelled
+                if status == ALDBStatus.LOADED:
+                    # Standard mode finds a link by its content, so its slot may move
+                    if self._read_write_mode == ReadWriteMode.EEPROM:
+                        self._drop_outdated_changes(pending, previous_records)
+                # A read that dies partway must not replace the last good set
+                elif previous_records:
+                    pending = self._dirty_records
+                    self.load_saved_records(
+                        previous_status, previous_records, previous_mem_addr
+                    )
+                    self._dirty_records = pending
+                elif status is None:
+                    # In standard mode an incomplete list looks complete
+                    self._update_status(
+                        ALDBStatus.PARTIAL if self._records else ALDBStatus.EMPTY
+                    )
             return self._status
 
     async def _async_load(self):

@@ -26,7 +26,9 @@ from pyinsteon.managers import (
 from pyinsteon.managers.device_link_manager import DeviceLinkManager
 from pyinsteon.managers.device_manager import DeviceManager
 
-from tests.utils import async_case
+from tests.utils import async_case, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 MODEM = "111111"
 KEYPAD = "222222"
