@@ -157,4 +157,6 @@ class ModemALDB(ALDBBase):
         # In standard mode the list has no high water mark and the modem picks the slot
         if self._read_write_mode == ReadWriteMode.STANDARD and self.is_loaded:
             force = True
+            # The modem replaces a link with the same group, device and mode
+            kwargs["data3"] = None
         return super()._next_record_mem_addr(*args, force=force, **kwargs)

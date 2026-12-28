@@ -271,8 +271,13 @@ class TestModemAldbAddStandard(TestCase):
             for _ in range(count):
                 yield _record(0)
 
+        async def _async_find(target, group):
+            yield None
+
         # Only the first modem of a process gets a real reader
-        aldb._read_manager = Mock(async_load_standard=_async_load_standard)
+        aldb._read_manager = Mock(
+            async_load_standard=_async_load_standard, async_find=_async_find
+        )
         sent = []
 
         async def _async_send(**kwargs):
@@ -304,6 +309,20 @@ class TestModemAldbAddStandard(TestCase):
                 assert [aldb[end + 16].group, aldb[end + 8].group] == [5, 6]
 
     @async_case
+    async def test_add_link_with_other_data(self):
+        """The list shows one link, like the modem, if a new link replaces another."""
+        for controller in (True, False):
+            with self.subTest(controller=controller):
+                aldb, sent = await self._aldb(1)
+                for data3 in (1, 2):
+                    aldb.add(
+                        5, "010203", controller=controller, data1=data3, data3=data3
+                    )
+                    assert await aldb.async_write() == (1, 0)
+                assert [cmd["data3"] for cmd in sent] == [1, 2]
+                assert [rec.data3 for rec in aldb.find(group=5)] == [2]
+
+    @async_case
     async def test_failed_add_stays_pending(self):
         """A link that the modem refuses is not lost."""
         aldb, _ = await self._aldb(1)
@@ -311,11 +330,7 @@ class TestModemAldbAddStandard(TestCase):
         async def _async_send(**kwargs):
             return ResponseStatus.FAILURE
 
-        async def _async_find(target, group):
-            yield None
-
         aldb._write_manager._write_cmd.async_send = _async_send
-        aldb._read_manager.async_find = _async_find
         aldb.add(group=5, target="010203", controller=True)
         assert await aldb.async_write() == (0, 1)
         assert [rec.group for rec in aldb.pending_changes.values()] == [5]
