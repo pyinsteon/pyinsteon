@@ -75,6 +75,12 @@ class FakeMemory:
             return {**self.records, **self._end()}.get(mem_addr)
         return None
 
+    async def async_load_standard(self):
+        """Yield the links, as from a modem that is read link by link."""
+        for rec in self.records.values():
+            await asyncio.sleep(0.01)
+            yield rec
+
     async def async_stop(self):
         """Stop reading."""
 
@@ -566,3 +572,84 @@ class TestBatteryQueue(TestCase):
         await wake
         await self._wake(queue)
         assert memory.targets == {OLD, NEW_1, NEW_2}
+
+
+class TestCancelledLoad(TestCase):
+    """Test a load that is cancelled before it is done."""
+
+    async def _cancel_load(self, memory, **kwargs):
+        load = await _start(memory.aldb.async_load(**kwargs))
+        assert memory.aldb.status == ALDBStatus.LOADING
+        load.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await load
+
+    @async_case
+    async def test_links_are_kept(self):
+        """The links from before the load are still there and can be written."""
+        for setup, refresh in ((_device, True), (_device, False), (_modem, True)):
+            with self.subTest(setup=setup.__name__, refresh=refresh):
+                memory = setup(3)
+                before = dict(memory.aldb.items())
+                memory.aldb.modify(memory.top, data1=5)
+                await self._cancel_load(memory, refresh=refresh)
+                assert memory.aldb.status == ALDBStatus.LOADED
+                assert dict(memory.aldb.items()) == before
+                assert await memory.aldb.async_write() == (1, 0)
+                assert memory.records[memory.top].data1 == 5
+
+    @async_case
+    async def test_incomplete_list(self):
+        """A load that completes a list keeps what it has read so far."""
+        memory = _device(5)
+        for addr in list(memory.aldb)[2:]:
+            memory.aldb._records.pop(addr)
+        memory.aldb._update_status(ALDBStatus.PARTIAL)
+        load = await _start(memory.aldb.async_load())
+        while len(memory.aldb) < 4:
+            await asyncio.sleep(0)
+        load.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await load
+        assert memory.aldb.status == ALDBStatus.PARTIAL
+        assert len(memory.aldb) == 4
+
+    @async_case
+    async def test_first_load(self):
+        """A list that was never loaded is not reported as loading or complete."""
+        for setup, mode in (
+            (_device, None),
+            (_modem, ReadWriteMode.EEPROM),
+            (_modem, ReadWriteMode.STANDARD),
+        ):
+            for started in (False, True):
+                with self.subTest(setup=setup.__name__, mode=mode, started=started):
+                    memory = setup(3)
+                    memory.aldb.clear()
+                    memory.aldb._update_status(ALDBStatus.EMPTY)
+                    if mode is not None:
+                        memory.aldb.read_write_mode = mode
+                    load = await _start(memory.aldb.async_load())
+                    while started and not len(memory.aldb):
+                        await asyncio.sleep(0.001)
+                    load.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await load
+                    assert memory.aldb.status == (
+                        ALDBStatus.PARTIAL if len(memory.aldb) else ALDBStatus.EMPTY
+                    )
+                    assert not memory.aldb.is_loaded
+                    assert await memory.aldb.async_load() == ALDBStatus.LOADED
+
+    @async_case
+    async def test_battery_device(self):
+        """A load that waited for the wake-up is no different."""
+        memory, queue = _battery(3)
+        await memory.aldb.async_load(refresh=True)
+        command, kwargs = queue.pop()
+        load = await _start(command(**kwargs))
+        load.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await load
+        assert memory.aldb.status == ALDBStatus.LOADED
+        assert len(memory.aldb) == 4

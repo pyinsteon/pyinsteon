@@ -48,18 +48,26 @@ class ALDB(ALDBBase):
             previous_records = dict(self._records)
             previous_status = self._status
             previous_mem_addr = self._mem_addr
-            status = await self._async_load(
-                mem_addr=mem_addr, num_recs=num_recs, refresh=refresh
-            )
-            if status == ALDBStatus.LOADED:
-                self._drop_outdated_changes(pending, previous_records)
-            # A refresh that dies partway must not replace the last good set
-            elif refresh and previous_records:
-                pending = self._dirty_records
-                self.load_saved_records(
-                    previous_status, previous_records, previous_mem_addr
+            status = None
+            try:
+                status = await self._async_load(
+                    mem_addr=mem_addr, num_recs=num_recs, refresh=refresh
                 )
-                self._dirty_records = pending
+            finally:
+                # The status is None if the load was cancelled
+                if status == ALDBStatus.LOADED:
+                    self._drop_outdated_changes(pending, previous_records)
+                # A refresh that dies partway must not replace the last good set
+                elif previous_records and (
+                    refresh or (status is None and previous_status == ALDBStatus.LOADED)
+                ):
+                    pending = self._dirty_records
+                    self.load_saved_records(
+                        previous_status, previous_records, previous_mem_addr
+                    )
+                    self._dirty_records = pending
+                elif status is None:
+                    self.set_load_status()
             return self._status
 
     async def _async_load(
