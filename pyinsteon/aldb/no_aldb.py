@@ -70,6 +70,11 @@ class NoALDB:
         return True
 
     @property
+    def is_loading(self) -> bool:
+        """Return loading never."""
+        return False
+
+    @property
     def pending_changes(self):
         """Return pending changes."""
         return {}
@@ -117,6 +122,10 @@ class NoALDB:
 
     async def async_load(self, *args, **kwargs):
         """Load the All-Link Database."""
+
+    async def async_wait_for_load(self) -> bool:
+        """Return True, there is nothing to load."""
+        return True
 
     def load_saved_records(self, *args, **kwargs):
         """Load All-Link records from a dictionary of saved records."""

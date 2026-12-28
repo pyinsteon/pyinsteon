@@ -124,6 +124,11 @@ class ALDBBase(ABC):
         return self._status == ALDBStatus.LOADED
 
     @property
+    def is_loading(self) -> bool:
+        """Return True while a load runs, the list can be incomplete then."""
+        return self._load_lock.locked()
+
+    @property
     def pending_changes(self):
         """Return pending changes."""
         return self._dirty_records
@@ -219,6 +224,16 @@ class ALDBBase(ABC):
         elif status == ALDBStatus.LOADED and not self._records:
             status = ALDBStatus.EMPTY
         self._update_status(status)
+
+    async def async_wait_for_load(self) -> bool:
+        """Wait for a running load and return False if links can be missing then."""
+        if not self.is_loading:
+            return True
+        async with self._load_lock:
+            pass
+        if not self.is_loaded:
+            _LOGGER.warning("The load of %s failed, links can be missed", self._address)
+        return self.is_loaded
 
     def add(
         self,
