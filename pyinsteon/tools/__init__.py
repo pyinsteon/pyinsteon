@@ -451,7 +451,7 @@ class InsteonCmd(ToolsBase):
         houscode: The device housecode (a - p)
         unitcode: The device unitcode (1 - 16)
         type: The device type (on_off, dimmable, sensor)
-        steps: Number of steps from off to full on (dimmable only)
+        steps: Number of steps from off to full on, 1 - 255 (dimmable only, default 22)
         """
         x10_types = ["dimmable", "on_off", "sensor"]
         if housecode is not None:
