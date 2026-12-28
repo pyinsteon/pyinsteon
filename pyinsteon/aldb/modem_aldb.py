@@ -1,6 +1,7 @@
 """All-Link database for an Insteon Modem."""
 
 import logging
+from typing import Tuple
 
 from .. import pub
 from ..address import Address
@@ -103,6 +104,44 @@ class ModemALDB(ALDBBase):
     async def async_read_record(self, mem_addr):
         """Read from EEPROM."""
         return await self._read_manager.async_read_record(mem_addr=mem_addr)
+
+    async def _async_write(self, pending, force) -> Tuple[int, int]:
+        """Write the pending records to the modem.
+
+        A link that the modem lost during a delete counts as a failed change.
+        """
+        try:
+            success, failed = await super()._async_write(pending, force)
+        finally:
+            lost = self._keep_lost_links()
+        return success, failed + lost
+
+    def _unused_mem_addr(self) -> int:
+        """Return a memory address below all links and pending changes."""
+        used = [self._mem_addr + 8, *self._records, *self._dirty_records]
+        return min(addr for addr in used if addr > 0) - 8
+
+    def _keep_lost_links(self) -> int:
+        """Make the links that the modem lost pending changes and count them."""
+        lost_links = self._write_manager.lost_links
+        self._write_manager.lost_links = []
+        count = 0
+        for link in lost_links:
+            for mem_addr, rec in self.items():
+                if rec.is_in_use and rec.is_exact_match(link):
+                    self._records.pop(mem_addr)
+                    self._notify_change(rec, force_delete=True)
+                    break
+            # A pending change of the same link must not be undone
+            if any(
+                link in (change, change.changed_from)
+                for change in self._dirty_records.values()
+            ):
+                continue
+            link.mem_addr = self._unused_mem_addr()
+            self._dirty_records[link.mem_addr] = link
+            count += 1
+        return count
 
     async def _async_load_standard(self):
         """Load using get first and get next methods."""

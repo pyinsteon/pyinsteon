@@ -254,6 +254,10 @@ class ALDBRecord:
             return False
         return False
 
+    def is_same_link(self, rec) -> bool:
+        """Return True if the links have the same content, including all data."""
+        return self.is_exact_match(rec, test_in_use=False) and self.data3 == rec.data3
+
 
 def new_aldb_record_from_existing(rec: ALDBRecord, **kwargs):
     """Create a new ALDB record from an existing record."""

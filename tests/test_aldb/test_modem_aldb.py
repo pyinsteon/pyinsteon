@@ -72,6 +72,7 @@ class RecordingWriter:
     def __init__(self):
         """Init the RecordingWriter class."""
         self.writes = []
+        self.lost_links = []
 
     async def async_write(self, record, force=False):
         """Record the write and report success."""
