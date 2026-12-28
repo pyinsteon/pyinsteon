@@ -17,7 +17,9 @@ from pyinsteon.managers.device_id_manager import DeviceId
 from pyinsteon.managers.device_manager import DeviceManager
 from pyinsteon.managers.utils import create_device
 
-from tests.utils import async_case, random_address
+from tests.utils import async_case, random_address, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 SUCCESS = ResponseStatus.SUCCESS
 NO_ANSWER = ResponseStatus.DEVICE_UNRESPONSIVE

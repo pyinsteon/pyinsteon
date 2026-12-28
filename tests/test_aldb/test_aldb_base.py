@@ -12,7 +12,9 @@ from pyinsteon.topics import ENGINE_VERSION
 from pyinsteon.utils import publish_topic
 
 from .. import set_log_levels
-from ..utils import async_case, random_address
+from ..utils import async_case, random_address, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 modem_address = random_address()
 rec_0fff = ALDBRecord(

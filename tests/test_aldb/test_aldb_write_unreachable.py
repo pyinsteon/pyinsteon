@@ -17,7 +17,9 @@ from pyinsteon.managers.device_manager import DeviceManager
 from pyinsteon.managers.link_manager import async_unlink_devices
 from pyinsteon.managers.utils import create_device
 
-from tests.utils import async_case, random_address
+from tests.utils import async_case, random_address, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 TRIES = 5
 LINKS = 10

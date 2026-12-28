@@ -9,7 +9,9 @@ from pyinsteon.aldb.aldb import ALDB
 from pyinsteon.aldb.aldb_record import ALDBRecord
 from pyinsteon.constants import ALDBStatus
 
-from tests.utils import async_case, random_address
+from tests.utils import async_case, random_address, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 
 def _record(mem_addr, high_water_mark=False):

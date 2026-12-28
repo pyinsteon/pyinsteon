@@ -12,9 +12,11 @@ except ImportError:
 
 from functools import partial, wraps
 from random import randint
+from unittest.mock import AsyncMock, patch
 
 from pyinsteon import pub
 from pyinsteon.address import Address
+from pyinsteon.aldb.aldb import ALDB
 from pyinsteon.protocol.messages.inbound import create
 import pyinsteon.protocol.protocol
 
@@ -351,3 +353,12 @@ class MockSerial:
 
 def create_insteon_devices():
     """Load the device fixture into the device list."""
+
+
+def without_aldb_delta():
+    """Return setUpModule and tearDownModule for tests without a modem.
+
+    Nothing answers when an ALDB asks for the change counter of its device.
+    """
+    patcher = patch.object(ALDB, "_async_read_delta", AsyncMock(return_value=None))
+    return patcher.start, patcher.stop

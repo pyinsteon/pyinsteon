@@ -44,6 +44,10 @@ class ALDBBattery(ALDB):
         self._run_command(self.async_write_on_wake, force=force)
         return 0
 
+    async def _async_read_delta(self):
+        """Do not spend the short time that the device is awake on the counter."""
+        return None
+
     async def async_load_on_wake(
         self,
         mem_addr: int = 0x00,

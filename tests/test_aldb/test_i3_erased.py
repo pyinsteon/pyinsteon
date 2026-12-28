@@ -9,7 +9,9 @@ from pyinsteon.aldb.aldb_record import ALDBRecord
 from pyinsteon.constants import ALDBStatus
 from pyinsteon.managers.aldb_read_manager import is_erased_record
 
-from tests.utils import async_case
+from tests.utils import async_case, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 
 def _erased_record(mem_addr):

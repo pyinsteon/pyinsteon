@@ -17,7 +17,9 @@ from pyinsteon.managers.scene_state_manager import (
 
 from tests.test_managers import test_scene_controllers
 from tests.test_managers.test_scene_controllers import KEYPAD, LINKS, REMOTE
-from tests.utils import async_case
+from tests.utils import async_case, without_aldb_delta
+
+setUpModule, tearDownModule = without_aldb_delta()
 
 # Share the scene controller tests' isolated devices fixture.
 scene_devices = test_scene_controllers.scene_devices
