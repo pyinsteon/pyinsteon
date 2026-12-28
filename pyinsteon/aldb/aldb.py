@@ -31,11 +31,8 @@ class ALDB(ALDBBase):
         """Init the ALDB class."""
         super().__init__(address=address, version=version, mem_addr=mem_addr)
         self._top_mem_addr = mem_addr
-        self._read_manager = ALDBReadManager(
-            self._address,
-            self._mem_addr,
-            verify_checksum=self._version == EngineVersion.I2CS,
-        )
+        self._read_manager = ALDBReadManager(self._address, self._mem_addr)
+        self.update_version(version)
 
     def update_version(self, version: EngineVersion):
         """Update the ALDB version number."""

@@ -43,14 +43,15 @@ def is_erased_record(record: ALDBRecord) -> bool:
 class ALDBReadManager:
     """ALDB Read Manager."""
 
-    def __init__(self, address, first_record, verify_checksum=False):
+    def __init__(self, address, first_record):
         """Init the ALDBReadManager class."""
         self._address = Address(address)
         self._first_record = first_record
         self._record_queue = asyncio.Queue()
         self._continue = True
         self._hit_erased = False
-        self._verify_checksum = verify_checksum
+        # Drop records with a wrong checksum
+        self.verify_checksum = False
         self._bad_checksums = 0
 
         self._read_handler = ReadALDBCommandHandler(self._address)
@@ -68,16 +69,6 @@ class ALDBReadManager:
     def hit_erased(self) -> bool:
         """Return True if the last read encountered an erased (0xFF) cell."""
         return self._hit_erased
-
-    @property
-    def verify_checksum(self) -> bool:
-        """Return True if records with a wrong checksum are dropped."""
-        return self._verify_checksum
-
-    @verify_checksum.setter
-    def verify_checksum(self, value: bool):
-        """Set if records with a wrong checksum are dropped."""
-        self._verify_checksum = bool(value)
 
     async def async_read(
         self,
@@ -373,7 +364,7 @@ class ALDBReadManager:
             bit5=bit5,
             bit4=bit4,
         )
-        if self._verify_checksum and not checksum_valid:
+        if self.verify_checksum and not checksum_valid:
             # Garbled on the way. The read asks for it again.
             self._bad_checksums += 1
             _LOGGER.debug(

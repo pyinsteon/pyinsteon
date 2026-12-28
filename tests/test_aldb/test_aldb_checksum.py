@@ -213,6 +213,17 @@ class TestAldbChecksum(unittest.TestCase):
         assert device.requests == [(0, 1), (0, 0)]
 
     @async_case
+    async def test_garbled_record_that_looks_erased_is_read_again(self):
+        """Such a reply must not mark a link as deleted."""
+        aldb = ALDB(random_address(), version=EngineVersion.I2CS)
+        addr = FIRST - 16
+        erased = _garble(_reply(addr), **{f"d{item}": 0xFF for item in range(6, 15)})
+        device = FakeDevice(aldb, garbled={addr: [erased]})
+        assert await aldb.async_load() == ALDBStatus.LOADED
+        assert _groups(aldb) == [1, 2, 3, 4, 0]
+        assert device.requests == [(0, 1), (0, 0), (addr, 1)]
+
+    @async_case
     async def test_other_engine_versions_are_not_checked(self):
         """Devices that are not known to send a checksum load as before."""
         for version in EngineVersion:
