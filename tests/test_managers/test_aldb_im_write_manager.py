@@ -234,6 +234,8 @@ class TestImWriteManagerStandardChange(unittest.TestCase):
                 modem.aldb[TOP] = _link(controller, 2, OLD, 7)
                 assert await modem.aldb.async_write() == (1, 0)
                 assert modem.content == {(controller, 2, OLD, 7), (True, 5, OTHER, 0)}
+                # The old links must not pile up in memory
+                assert modem.aldb[TOP].changed_from is None
 
     @async_case
     async def test_old_link_is_gone(self):
