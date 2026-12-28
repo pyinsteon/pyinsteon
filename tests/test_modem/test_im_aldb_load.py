@@ -1,6 +1,7 @@
 """Test loading the IM ALDB."""
 
 import asyncio
+import gc
 import unittest
 
 from pyinsteon import pub
@@ -80,6 +81,8 @@ class TestModemALDBLoad(unittest.TestCase):
 
     def setUp(self):
         """Set up the test."""
+        # A modem of an earlier test that is cleaned up during a message fails the test
+        gc.collect()
         set_log_levels(
             logger="debug",
             logger_pyinsteon="info",
