@@ -211,6 +211,7 @@ async def async_unlink_devices(
         except TypeError as ex:
             raise TypeError("device2 must be a Device or an Address") from ex
 
+    complete_1 = await device1.aldb.async_wait_for_load()
     failed_1 = 0
     failed_2 = 0
 
@@ -218,12 +219,13 @@ async def async_unlink_devices(
         device1.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
         _, failed_1 = await device1.aldb.async_write()
 
+    complete_2 = not device2_is_device or await device2.aldb.async_wait_for_load()
     if device2_is_device:
         for rec in device2.aldb.find(target=addr1, group=group):
             device2.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
             _, failed_2 = await device2.aldb.async_write()
 
-    if failed_1 or failed_2:
+    if failed_1 or failed_2 or not (complete_1 and complete_2):
         return ResponseStatus.FAILURE
     return ResponseStatus.SUCCESS
 

@@ -182,6 +182,20 @@ async def async_get_scene(scene_num: int, work_dir: str = None):
     return scene
 
 
+async def _async_get_scene_to_change(scene_num, work_dir=None, controllers=None):
+    """Wait for running loads, return the scene and False if links can be missing."""
+    aldbs = [devices[addr].aldb for addr in devices]
+    loaded = await asyncio.gather(*(aldb.async_wait_for_load() for aldb in aldbs))
+    scene = await async_get_scene(scene_num, work_dir=work_dir)
+    # When all devices are loaded in turn, the next load is running by now
+    complete = all(loaded) and not any(aldb.is_loading for aldb in aldbs)
+    if not complete and (controllers or controller_manager.scene_metadata(scene_num)):
+        raise SceneControllerError(
+            "Wait until the All-Link Databases are loaded before saving"
+        )
+    return scene, complete
+
+
 def _add_controller_metadata(scene_num, scene):
     metadata = controller_manager.scene_metadata(scene_num)
     scene["controllers"] = (
@@ -258,6 +272,7 @@ async def async_add_device_to_scene(
             raise SceneControllerError(
                 "Delayed writes are not supported for device-controlled scenes"
             )
+        scene, _ = await _async_get_scene_to_change(scene_num)
         links = [
             link
             for link in _scene_links(scene)
@@ -310,6 +325,7 @@ async def async_remove_device_from_scene(
             raise SceneControllerError(
                 "Delayed writes are not supported for device-controlled scenes"
             )
+        scene, _ = await _async_get_scene_to_change(scene_num)
         links = [
             link
             for link in _scene_links(scene)
@@ -319,10 +335,12 @@ async def async_remove_device_from_scene(
 
     device = devices[address]
     modem = devices.modem
+    await device.aldb.async_wait_for_load()
     for rec in device.aldb.find(
         group=scene_num, target=modem.address, is_controller=False, in_use=True
     ):
         device.aldb.remove(rec.mem_addr)
+    await modem.aldb.async_wait_for_load()
     for rec in modem.aldb.find(
         group=scene_num, target=device.address, is_controller=True, in_use=True
     ):
@@ -360,7 +378,7 @@ async def async_find_device_scenes(work_dir=None):
 async def async_import_device_scene(controllers, name: str, work_dir: str):
     """Import a hand-made device scene, adopting its existing links."""
     async with _scene_lock:
-        await controller_manager.async_load(work_dir)
+        await _async_get_scene_to_change(-1, work_dir, controllers)
         try:
             wanted = sorted(
                 (Address(item["address"]).id, item["group"]) for item in controllers
@@ -400,7 +418,9 @@ async def _async_add_or_update_scene(
         raise exc
 
     updated_devices = []
-    curr_scene = await async_get_scene(scene_num, work_dir=work_dir)
+    curr_scene, complete = await _async_get_scene_to_change(
+        scene_num, work_dir, controllers
+    )
 
     if scene_num <= 0:
         scene_num = await _find_next_scene()
@@ -470,7 +490,7 @@ async def _async_add_or_update_scene(
             data3=device.firmware if device.firmware is not None else 0,
         )
 
-    result = await _async_write_scene_link_changes(updated_devices)
+    result = await _async_write_scene_link_changes(updated_devices, complete)
     if name:
         set_scene_name(scene_num=scene_num, name=name)
         if work_dir:
@@ -487,7 +507,7 @@ async def async_delete_scene(scene_num: int, work_dir: Union[str, None]):
 
 
 async def _async_delete_scene(scene_num, work_dir):
-    curr_scene = await async_get_scene(scene_num, work_dir=work_dir)
+    curr_scene, complete = await _async_get_scene_to_change(scene_num, work_dir)
     if controller_manager.scene_metadata(scene_num):
         result = await controller_manager.async_delete(
             scene_num, _scene_links(curr_scene), work_dir
@@ -498,7 +518,7 @@ async def _async_delete_scene(scene_num, work_dir):
                 await async_save_scene_names(work_dir)
         return result
     updated_devices = _remove_scene_links(scene_num, curr_scene)
-    result = await _async_write_scene_link_changes(updated_devices)
+    result = await _async_write_scene_link_changes(updated_devices, complete)
     if result == ResponseStatus.SUCCESS:
         try:
             _scene_names.pop(scene_num)
@@ -540,9 +560,9 @@ def _remove_scene_links(scene_num: int, scene_data):
     return updated_devices
 
 
-async def _async_write_scene_link_changes(device_list):
+async def _async_write_scene_link_changes(device_list, complete):
     """Write the ALDB for the devices changed."""
-    results = []
+    results = [ResponseStatus.SUCCESS if complete else ResponseStatus.FAILURE]
     for device in device_list:
         _, failed = await device.aldb.async_write()
         result = ResponseStatus.FAILURE if failed else ResponseStatus.SUCCESS

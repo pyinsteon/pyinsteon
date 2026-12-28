@@ -252,6 +252,7 @@ class DeviceManager(SubscriberBase):
                 await async_unlink_devices(device, address)
 
         if not force and device_to_delete:
+            await device_to_delete.aldb.async_wait_for_load()
             for rec in device_to_delete.aldb.find(
                 target=self.modem.address, in_use=True
             ):
@@ -260,12 +261,14 @@ class DeviceManager(SubscriberBase):
                 device_to_delete.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
             await device_to_delete.aldb.async_write()
 
+            await device_to_delete.aldb.async_wait_for_load()
             for rec in device_to_delete.aldb.find(
                 target=self.modem.address, in_use=True, group=0
             ):
                 device_to_delete.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
             await device_to_delete.aldb.async_write()
 
+        await self.modem.aldb.async_wait_for_load()
         for rec in self.modem.aldb.find(target=address, in_use=True):
             self.modem.aldb.modify(mem_addr=rec.mem_addr, in_use=False)
 
