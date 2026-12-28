@@ -451,7 +451,7 @@ class InsteonCmd(ToolsBase):
         houscode: The device housecode (a - p)
         unitcode: The device unitcode (1 - 16)
         type: The device type (on_off, dimmable, sensor)
-        steps: Number of steps from off to full on (dimmable only)
+        steps: Number of steps from off to full on, 1 - 255 (dimmable only, default 22)
         """
         x10_types = ["dimmable", "on_off", "sensor"]
         if housecode is not None:
@@ -509,14 +509,18 @@ class InsteonCmd(ToolsBase):
                 log_stdout("X10 devuce type is required")
             return
 
-        if x10_type == "dimmable" and ask_steps:
-            steps = await self._ensure_byte(
-                None,
-                "Dimmer steps",
-                ask_value=not background,
-                log_stdout=log_stdout,
-                default=22,
-            )
+        if x10_type == "dimmable":
+            try:
+                steps = await self._ensure_int(
+                    None if ask_steps else steps,
+                    range(1, 256),
+                    "Dimmer steps",
+                    ask_value=not background,
+                    log_stdout=log_stdout,
+                    default=22,
+                )
+            except ValueError:
+                return
 
         devices.add_x10_device(housecode, unitcode, x10_type, steps, 255)
 

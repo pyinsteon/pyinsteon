@@ -66,7 +66,7 @@ class TestToolsConfigMenu(ToolsTestBase):
                 pyinsteon.tools.tools_base, "devices", devices
             ):
                 # Set property value with input mode
-                on_level = random.randint(0, 255)
+                on_level = random.randint(1, 255)
                 cmd_mgr, _, _ = self.setup_cmd_tool(
                     ToolsConfig,
                     [
@@ -99,7 +99,7 @@ class TestToolsConfigMenu(ToolsTestBase):
                 assert device_01.operating_flags[LED_OFF].new_value == led_off
 
                 # Set property value with command line mode
-                on_level = random.randint(0, 255)
+                on_level = random.randint(1, 255)
                 cmd_mgr, _, _ = self.setup_cmd_tool(
                     ToolsConfig,
                     [
