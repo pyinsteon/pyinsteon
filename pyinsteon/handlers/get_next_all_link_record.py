@@ -13,6 +13,8 @@ _LOGGER = logging.getLogger(__name__)
 class GetNextAllLinkRecordHandler(OutboundHandlerBase):
     """Handle Get Next All Link Record commands."""
 
+    _no_answer_response = ResponseStatus.DEVICE_UNRESPONSIVE
+
     def __init__(self):
         """Init the GetNextAldbRecordNak class."""
         super().__init__(topic=GET_NEXT_ALL_LINK_RECORD)
