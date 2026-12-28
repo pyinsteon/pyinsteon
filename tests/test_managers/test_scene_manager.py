@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-from random import randint
+from random import randint, sample
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -109,8 +109,7 @@ class TestDeviceLinkManager(unittest.TestCase):
         scenes = await async_get_scenes()
         assert len(scenes) == 2
 
-        scene_1 = randint(100, 255)
-        scene_2 = randint(100, 255)
+        scene_1, scene_2 = sample(range(100, 256), 2)
         scene_1_name = "Scene number 1 name"
         scene_2_name = "Scene number 1 name"
         devices_1_info = {}
