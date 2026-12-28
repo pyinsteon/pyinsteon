@@ -319,6 +319,63 @@ class TestLoadAndWrite(TestCase):
         await memory.aldb.async_load(refresh=True)
         assert _pending(memory.aldb) == {NEW_2}
 
+
+class TestChangedSlot(TestCase):
+    """Test unsent changes to a slot that a load finds changed."""
+
+    async def _load(self, memory, dropped, refresh=True):
+        """Load and check whether the change to the last slot is dropped."""
+        addr = memory.top - 8
+        logger = "pyinsteon.aldb.aldb_base"
+        if not dropped:
+            with self.assertNoLogs(logger, "WARNING"):
+                await memory.aldb.async_load(refresh=refresh)
+            assert addr in memory.aldb.pending_changes
+            return
+        with self.assertLogs(logger, "WARNING") as logs:
+            await memory.aldb.async_load(refresh=refresh)
+        assert str(memory.aldb.address) in logs.output[0]
+        assert f"0x{addr:04X}" in logs.output[0]
+        assert addr not in memory.aldb.pending_changes
+
+    @async_case
+    async def test_slot_reused(self):
+        """A link that took the slot is not erased or replaced."""
+        for setup in (_device, _modem, lambda links: _battery(links)[0]):
+            for refresh in (True, False):
+                for change in ({"in_use": False}, {"data1": 5}):
+                    with self.subTest(setup=setup, refresh=refresh, change=change):
+                        memory = setup(2)
+                        addr = memory.top - 8
+                        memory.aldb.modify(addr, **change)
+                        memory.aldb.add(group=1, target=NEW_2)
+                        memory.records[addr] = ALDBRecord(addr, True, 5, NEW_1, 0, 0, 0)
+                        if isinstance(memory.aldb, ALDBBattery):
+                            memory.aldb.async_load = memory.aldb.async_load_on_wake
+                            memory.aldb.async_write = memory.aldb.async_write_on_wake
+                        await self._load(memory, True, refresh)
+                        # A later refresh must not bring the change back
+                        await memory.aldb.async_load(refresh=True)
+                        assert await memory.aldb.async_write() == (1, 0)
+                        assert memory.targets == {OLD, NEW_1, NEW_2}
+
+    @async_case
+    async def test_waiting_write_counts_a_dropped_change(self):
+        """A write that waited for the load does not report a success."""
+        for setup in (_device, _modem):
+            with self.subTest(setup=setup.__name__):
+                memory = setup(2)
+                addr = memory.top - 8
+                memory.records[addr] = ALDBRecord(addr, True, 5, NEW_1, 0, 0, 0)
+                memory.aldb.remove(addr)
+                memory.aldb.add(group=1, target=NEW_2)
+                load = await _start(memory.aldb.async_load(refresh=True))
+                write = await _start(memory.aldb.async_write())
+                assert await load == ALDBStatus.LOADED
+                assert await write == (1, 1)
+                assert memory.targets == {OLD, NEW_1, NEW_2}
+                assert await memory.aldb.async_write() == (0, 0)
+
     @async_case
     async def test_waiting_write_counts_a_dropped_failure(self):
         """A second write does not report a success if a reload drops the change."""
@@ -332,6 +389,102 @@ class TestLoadAndWrite(TestCase):
         await load
         assert await second == (0, 1)
         assert not memory.aldb.pending_changes
+
+    @async_case
+    async def test_slot_is_the_high_water_mark(self):
+        """A link that is gone is not written over the end of the list."""
+        for setup in (_device, _modem):
+            with self.subTest(setup=setup.__name__):
+                memory = setup(2)
+                addr = memory.top - 8
+                memory.aldb.modify(addr, data1=5)
+                del memory.records[addr]
+                await self._load(memory, True)
+                assert await memory.aldb.async_write() == (0, 0)
+                assert not memory.sent
+
+    @async_case
+    async def test_slot_unchanged(self):
+        """The change is kept and written."""
+        for setup in (_device, _modem):
+            with self.subTest(setup=setup.__name__):
+                memory = setup(2)
+                addr = memory.top - 8
+                memory.aldb.modify(addr, data1=5)
+                # The device updates the hop bits of a controller by itself
+                memory.records[addr] = ALDBRecord(
+                    addr, True, 2, OLD, 0, 0, 0, bit4=True
+                )
+                await self._load(memory, False)
+                assert await memory.aldb.async_write() == (1, 0)
+                assert memory.records[addr].data1 == 5
+
+    @async_case
+    async def test_edit_during_a_load(self):
+        """An edit of a record that was just loaded is kept."""
+        for setup in (_device, _modem):
+            with self.subTest(setup=setup.__name__):
+                memory = setup(2)
+                addr = memory.top - 8
+                memory.records[addr] = ALDBRecord(addr, True, 5, NEW_1, 0, 0, 0)
+                load = asyncio.create_task(memory.aldb.async_load(refresh=True))
+                while (rec := memory.aldb[addr]) is None or rec.target.id == OLD:
+                    await asyncio.sleep(0)
+                assert not load.done()
+                memory.aldb.modify(addr, data1=5)
+
+                assert await load == ALDBStatus.LOADED
+                assert await memory.aldb.async_write() == (1, 0)
+                assert memory.records[addr].target.id == NEW_1
+                assert memory.records[addr].data1 == 5
+
+    @async_case
+    async def test_failed_refresh_keeps_the_change(self):
+        """The old records are back, and so is the change."""
+        for setup in (_device, _modem):
+            with self.subTest(setup=setup.__name__):
+                memory = setup(2)
+                memory.aldb.modify(memory.top - 8, data1=5)
+                memory.answers = False
+                status = await memory.aldb.async_load(refresh=True)
+                assert status == ALDBStatus.LOADED
+                memory.answers = True
+                assert await memory.aldb.async_write() == (1, 0)
+                assert memory.records[memory.top - 8].data1 == 5
+
+    @async_case
+    async def test_link_added_again_to_an_erased_slot(self):
+        """An i3 device erases a deleted record, but the slot is still free."""
+        memory = _device(2)
+        addr = memory.top - 8
+        memory.aldb.remove(addr)
+        write = await _start(memory.aldb.async_write())
+        memory.aldb.add(group=2, target=OLD, controller=True)
+        assert await write == (1, 0)
+        memory.records[addr] = ALDBRecord(
+            addr, False, 0, "000000", 0, 0, 0, in_use=False
+        )
+        await self._load(memory, False)
+        assert await memory.aldb.async_write() == (1, 0)
+        assert memory.records[addr].target.id == OLD
+
+    @async_case
+    async def test_modem_in_standard_mode(self):
+        """The slots move after a delete, but the change still finds its link."""
+        memory = _modem(3)
+        memory.aldb.read_write_mode = ReadWriteMode.STANDARD
+        addr = memory.top - 8
+        memory.aldb.remove(addr)
+
+        async def async_load_standard():
+            for group in (2, 3):
+                yield ALDBRecord(0, True, group, OLD, 0, 0, 0)
+
+        memory.async_load_standard = async_load_standard
+        with self.assertNoLogs("pyinsteon.aldb.aldb_base", "WARNING"):
+            await memory.aldb.async_load(refresh=True)
+        (change,) = memory.aldb.pending_changes.values()
+        assert (change.group, change.is_in_use) == (2, False)
 
 
 class TestInterruptedWrite(TestCase):

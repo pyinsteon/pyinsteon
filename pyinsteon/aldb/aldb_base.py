@@ -436,6 +436,29 @@ class ALDBBase(ABC):
         else:
             self._update_status(ALDBStatus.EMPTY)
 
+    def _drop_outdated_changes(self, pending, previous_records):
+        """Drop changes to a slot that no longer holds the same record.
+
+        `pending` are the changes from before the load. Changes made during the
+        load are not checked.
+        """
+        for mem_addr, change in pending.items():
+            if mem_addr < 0 or self._dirty_records.get(mem_addr) is not change:
+                continue
+            old = previous_records.get(mem_addr)
+            new = self._records.get(mem_addr)
+            if old and new:
+                # i3 devices erase a deleted record, but the slot is still free
+                both_free = not old.is_in_use and not new.is_in_use
+                if both_free or old.is_exact_match(new):
+                    continue
+            self._dropped_records[mem_addr] = self._dirty_records.pop(mem_addr)
+            _LOGGER.warning(
+                "Dropped a change to the ALDB of %s at 0x%04X: the record in the device is different now",
+                self._address,
+                mem_addr,
+            )
+
     def _update_status(self, status):
         """Update the status of the ALDB and notify listeners."""
         new_status = ALDBStatus(int(status))

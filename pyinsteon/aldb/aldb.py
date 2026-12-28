@@ -44,14 +44,17 @@ class ALDB(ALDBBase):
             # A refresh is not; the caller asked for a fresh read.
             if waited and not refresh and self._status == ALDBStatus.LOADED:
                 return self._status
-            previous_records = dict(self._records) if refresh else {}
+            pending = dict(self._dirty_records)
+            previous_records = dict(self._records)
             previous_status = self._status
             previous_mem_addr = self._mem_addr
             status = await self._async_load(
                 mem_addr=mem_addr, num_recs=num_recs, refresh=refresh
             )
+            if status == ALDBStatus.LOADED:
+                self._drop_outdated_changes(pending, previous_records)
             # A refresh that dies partway must not replace the last good set
-            if refresh and previous_records and status != ALDBStatus.LOADED:
+            elif refresh and previous_records:
                 pending = self._dirty_records
                 self.load_saved_records(
                     previous_status, previous_records, previous_mem_addr
