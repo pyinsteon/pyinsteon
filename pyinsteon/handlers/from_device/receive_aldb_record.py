@@ -60,4 +60,5 @@ class ReceiveALDBRecordHandler(InboundHandlerBase):
                 high_water_mark=control_flags.is_hwm,
                 bit5=control_flags.is_bit_5_set,
                 bit4=control_flags.is_bit_4_set,
+                checksum_valid=user_data.is_checksum_valid(cmd1, cmd2),
             )

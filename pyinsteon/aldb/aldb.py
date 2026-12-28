@@ -32,6 +32,13 @@ class ALDB(ALDBBase):
         super().__init__(address=address, version=version, mem_addr=mem_addr)
         self._top_mem_addr = mem_addr
         self._read_manager = ALDBReadManager(self._address, self._mem_addr)
+        self.update_version(version)
+
+    def update_version(self, version: EngineVersion):
+        """Update the ALDB version number."""
+        super().update_version(version)
+        # Only I2CS devices are known to send a checksum with their records
+        self._read_manager.verify_checksum = self._version == EngineVersion.I2CS
 
     # pylint: disable=arguments-differ
     async def async_load(

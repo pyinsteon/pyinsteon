@@ -166,6 +166,10 @@ class UserData:
         chksum = 0xFF - (data_sum & 0xFF) + 1
         self._user_data["d14"] = chksum & 0xFF
 
+    def is_checksum_valid(self, cmd1: int, cmd2: int) -> bool:
+        """Return True if Userdata[14] is the right checksum."""
+        return (cmd1 + cmd2 + sum(bytes(self))) & 0xFF == 0
+
     def set_crc(self, cmd1: int, cmd2: int):
         """Set Userdata[13] and Userdata[14] to the CRC value."""
         data1 = bytes([cmd1])
