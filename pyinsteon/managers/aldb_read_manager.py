@@ -369,8 +369,9 @@ class ALDBReadManager:
         while not self._record_queue.empty():
             self._record_queue.get_nowait()
 
-    async def _aldb_status_changed(self, status):
+    def _aldb_status_changed(self, status):
         """Listen for status changes and stop the read if needed."""
+        # Not a coroutine, which would run later and could stop the next read
         if self._continue and status == ALDBStatus.LOADED:
             self._continue = False
-            await self._record_queue.put(None)
+            self._record_queue.put_nowait(None)

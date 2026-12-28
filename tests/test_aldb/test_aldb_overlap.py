@@ -745,3 +745,12 @@ class TestLateRecords(TestCase):
                 requests.clear()
                 assert await aldb.async_load(refresh=True) == ALDBStatus.LOADED
                 assert requests == [first, all_records]
+
+    @async_case
+    async def test_load_right_after_a_load(self):
+        """The end of the first load does not stop the second one."""
+        aldb, requests = self._connect(0x0FFF)
+        await aldb.async_load()
+        requests.clear()
+        assert await aldb.async_load() == ALDBStatus.LOADED
+        assert requests == [(0, 0)]
