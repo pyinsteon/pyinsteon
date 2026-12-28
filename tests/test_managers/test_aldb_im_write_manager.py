@@ -2,13 +2,16 @@
 
 # pylint: disable=protected-access
 import unittest
+from unittest.mock import patch
 
 from pyinsteon.aldb.aldb_record import ALDBRecord
 from pyinsteon.constants import (
+    ALDBStatus,
     ManageAllLinkRecordAction,
     ReadWriteMode,
     ResponseStatus,
 )
+from pyinsteon.device_types.hub import Hub
 from pyinsteon.managers.aldb_im_write_manager import ImWriteManager
 
 from tests.utils import async_case, random_address
@@ -101,6 +104,162 @@ class TestImWriteManagerStandardDelete(unittest.TestCase):
         result = await mgr.async_write(deleted)
         assert result == ResponseStatus.FAILURE
         assert not mgr._write_cmd.calls
+
+
+TOP = 0x1FFF
+OLD, OTHER, NEW = "010101", "a1a1a1", "b2b2b2"
+
+
+def _link(controller, group, target, data1=0):
+    return ALDBRecord(0, controller, group, target, data1, 0, 0)
+
+
+class _FakeModem:
+    """A modem in standard mode that finds links by content only."""
+
+    def __init__(self, *links):
+        """Init the modem with its links and an ALDB that is connected to it."""
+        self.links = list(links)
+        self.refuse_changes = False
+        # A real reader that is replaced leaves its topic behind for other tests
+        with patch("pyinsteon.aldb.modem_aldb.ImReadManager"):
+            self.aldb = Hub(random_address(), 0x03, 0x33, 0xA5).aldb
+        self.aldb.read_write_mode = ReadWriteMode.STANDARD
+        self.aldb._read_manager = self
+        self.aldb._write_manager._write_cmd = self
+
+    async def async_load_standard(self):
+        """Yield all links in the order of the memory."""
+        for link in self.links:
+            yield link.copy()
+
+    async def async_find(self, target, group):
+        """Yield the links with this target and group."""
+        for link in self._find(target, group):
+            yield link
+
+    def _find(self, target, group):
+        return [ln for ln in self.links if (ln.target, ln.group) == (target, group)]
+
+    async def async_send(self, action, controller, group, target, data1, **kwargs):
+        """Delete, change or add a link like the modem does."""
+        found = self._find(target, group)
+        if action == ManageAllLinkRecordAction.DELETE_FIRST:
+            if not found:
+                return ResponseStatus.FAILURE
+            self.links.remove(found[0])
+            return ResponseStatus.SUCCESS
+        if self.refuse_changes:
+            return ResponseStatus.FAILURE
+        assert controller == (action == ManageAllLinkRecordAction.MOD_FIRST_CTRL_OR_ADD)
+        new = _link(controller, group, target, data1)
+        same_mode = [link for link in found if link.is_controller == controller]
+        if same_mode:
+            self.links[self.links.index(same_mode[0])] = new
+        else:
+            self.links.append(new)
+        return ResponseStatus.SUCCESS
+
+    @property
+    def content(self):
+        """Return the links in a form that is easy to compare."""
+        return {
+            (ln.is_controller, ln.group, ln.target.id, ln.data1) for ln in self.links
+        }
+
+
+class TestImWriteManagerStandardChange(unittest.TestCase):
+    """Test changes to a modem in standard mode."""
+
+    @async_case
+    async def test_other_link_at_the_address_is_kept(self):
+        """A link that moved to the address of a pending change is not deleted."""
+        for controller in (True, False):
+            for other in ((5, OTHER), (2, OLD)):
+                with self.subTest(controller=controller, other=other):
+                    modem = _FakeModem(_link(True, 1, OTHER), _link(controller, 2, OLD))
+                    assert await modem.aldb.async_load() == ALDBStatus.LOADED
+                    modem.aldb.modify(TOP - 8, data1=5)
+
+                    modem.links.pop(0)
+                    modem.links.append(_link(not controller, *other))
+                    await modem.aldb.async_load()
+                    assert modem.aldb[TOP - 8].is_controller != controller
+
+                    assert await modem.aldb.async_write() == (1, 0)
+                    assert modem.content == {
+                        (controller, 2, OLD, 5),
+                        (not controller, other[0], other[1], 0),
+                    }
+
+    @async_case
+    async def test_change_between_controller_and_responder(self):
+        """The old link is replaced, also if it moved since the change."""
+        for controller in (True, False):
+            for change in ({}, {"group": 7}, {"target": NEW}):
+                for moved in (False, True):
+                    with self.subTest(
+                        controller=controller, change=change, moved=moved
+                    ):
+                        modem = _FakeModem(
+                            _link(True, 1, OTHER),
+                            _link(not controller, 2, OLD),
+                            _link(controller, 5, OTHER),
+                        )
+                        await modem.aldb.async_load()
+                        modem.aldb.modify(TOP - 8, controller=controller, **change)
+                        if moved:
+                            modem.links.insert(0, modem.links.pop())
+                            await modem.aldb.async_load()
+
+                        assert await modem.aldb.async_write() == (1, 0)
+                        assert modem.content == {
+                            (True, 1, OTHER, 0),
+                            (controller, 5, OTHER, 0),
+                            (
+                                controller,
+                                change.get("group", 2),
+                                change.get("target", OLD),
+                                0,
+                            ),
+                        }
+
+    @async_case
+    async def test_assigned_record(self):
+        """A record that is assigned to an address replaces the old link as well."""
+        for controller in (True, False):
+            with self.subTest(controller=controller):
+                modem = _FakeModem(_link(not controller, 2, OLD), _link(True, 5, OTHER))
+                await modem.aldb.async_load()
+                modem.aldb[TOP] = _link(controller, 2, OLD, 7)
+                assert await modem.aldb.async_write() == (1, 0)
+                assert modem.content == {(controller, 2, OLD, 7), (True, 5, OTHER, 0)}
+                # The old links must not pile up in memory
+                assert modem.aldb[TOP].changed_from is None
+
+    @async_case
+    async def test_old_link_is_gone(self):
+        """Nothing is deleted if the modem no longer has the old link."""
+        modem = _FakeModem(_link(True, 2, OLD), _link(True, 5, OTHER))
+        await modem.aldb.async_load()
+        modem.aldb.modify(TOP, controller=False)
+        modem.links.pop(0)
+        await modem.aldb.async_load()
+        assert await modem.aldb.async_write() == (1, 0)
+        assert modem.content == {(False, 2, OLD, 0), (True, 5, OTHER, 0)}
+
+    @async_case
+    async def test_failed_change_is_written_later(self):
+        """A second try after the delete adds the link and deletes no other."""
+        modem = _FakeModem(_link(True, 2, OLD), _link(True, 5, OTHER))
+        await modem.aldb.async_load()
+        modem.aldb.modify(TOP, controller=False)
+        modem.refuse_changes = True
+        assert await modem.aldb.async_write() == (0, 1)
+        await modem.aldb.async_load()
+        modem.refuse_changes = False
+        assert await modem.aldb.async_write() == (1, 0)
+        assert modem.content == {(False, 2, OLD, 0), (True, 5, OTHER, 0)}
 
 
 if __name__ == "__main__":

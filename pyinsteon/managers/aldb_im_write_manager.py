@@ -69,14 +69,18 @@ class ImWriteManager:
         self, record: ALDBRecord
     ) -> Tuple[ResponseStatus, ALDBRecord]:
         """Write a changed record."""
-        curr_record = self._aldb.get(record.mem_addr, record)
+        # Another link can have the memory address since the last load
+        old_record = record.changed_from
 
         # Cannot change a controller to a responder or vise versa so delete first
-        if curr_record.is_controller != record.is_controller:
-            await self._async_write_delete_standard(curr_record)
-            curr_record = record
+        if (
+            old_record
+            and old_record.is_in_use
+            and old_record.is_controller != record.is_controller
+        ):
+            await self._async_write_delete_standard(old_record)
 
-        if curr_record.is_controller:
+        if record.is_controller:
             action = ManageAllLinkRecordAction.MOD_FIRST_CTRL_OR_ADD
         else:
             action = ManageAllLinkRecordAction.MOD_FIRST_RESP_OR_ADD
