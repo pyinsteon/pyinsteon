@@ -92,7 +92,6 @@ class ImReadManager:
 
     async def async_find(self, target, group):
         """Find one or more ALDB records."""
-        self._clear_read_queue()
         record = await self._find_first_record(target=target, group=group)
         if record:
             yield record
@@ -168,8 +167,9 @@ class ImReadManager:
     async def _find_first_record(self, target, group):
         """Find the records in the background."""
         retries = 3
-        response = None
-        while retries and response != ResponseStatus.SUCCESS:
+        while retries:
+            # The link can arrive although the modem's confirmation is lost
+            self._clear_read_queue()
             response = await self._find_cmd.async_send(
                 action=ManageAllLinkRecordAction.FIND_FIRST,
                 controller=False,
@@ -186,10 +186,17 @@ class ImReadManager:
             if response == ResponseStatus.SUCCESS:
                 try:
                     async with async_timeout.timeout(TIMEOUT):
-                        return await self._record_queue.get()
+                        return await self._async_next_match(target, group)
                 except asyncio.TimeoutError:
                     pass
             retries -= 1
+
+    async def _async_next_match(self, target, group):
+        """Return the next record of this device and group, discarding any other."""
+        while True:
+            record = await self._record_queue.get()
+            if record.target == Address(target) and record.group == group:
+                return record
 
     def _receive_record(
         self,
@@ -272,10 +279,12 @@ class ImReadManager:
             if response == ResponseStatus.SUCCESS:
                 try:
                     async with async_timeout.timeout(TIMEOUT):
-                        yield await self._record_queue.get()
+                        record = await self._async_next_match(target, group)
                 except asyncio.TimeoutError:
                     retries -= 1
                 else:
+                    # Not inside the timer, which would cancel the caller's work
+                    yield record
                     retries = 3
                     unsent = 50
             elif response == ResponseStatus.UNSENT:

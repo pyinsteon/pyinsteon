@@ -1,9 +1,11 @@
 """Test the modem ALDB write manager."""
 
 # pylint: disable=protected-access
+import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+from pyinsteon.address import Address
 from pyinsteon.aldb.aldb_record import ALDBRecord
 from pyinsteon.constants import (
     ALDBStatus,
@@ -12,6 +14,7 @@ from pyinsteon.constants import (
     ResponseStatus,
 )
 from pyinsteon.device_types.hub import Hub
+from pyinsteon.managers.aldb_im_read_manager import ImReadManager
 from pyinsteon.managers.aldb_im_write_manager import ImWriteManager
 
 from tests.utils import async_case, random_address
@@ -108,6 +111,7 @@ class TestImWriteManagerStandardDelete(unittest.TestCase):
 
 TOP = 0x1FFF
 OLD, OTHER, NEW = "010101", "a1a1a1", "b2b2b2"
+READER = "pyinsteon.managers.aldb_im_read_manager"
 
 
 def _link(controller, group, target, data1=0):
@@ -260,6 +264,83 @@ class TestImWriteManagerStandardChange(unittest.TestCase):
         modem.refuse_changes = False
         assert await modem.aldb.async_write() == (1, 0)
         assert modem.content == {(False, 2, OLD, 0), (True, 5, OTHER, 0)}
+
+
+class TestImReadManagerFind(unittest.TestCase):
+    """Test the search for links in the modem."""
+
+    @staticmethod
+    def _manager():
+        """Return a manager with a mocked search command."""
+        # The real handlers would leave their topics behind for other tests
+        with (
+            patch(f"{READER}.AllLinkRecordResponseHandler"),
+            patch(f"{READER}.ReadEepromResponseHandler"),
+        ):
+            manager = ImReadManager(_FakeModemALDB([]))
+        manager._find_cmd = AsyncMock()
+        return manager
+
+    @async_case
+    async def test_first_answer_is_lost(self):
+        """The search starts again if its confirmation or its first link is lost."""
+        manager = self._manager()
+        links = [_link(True, 1, OLD), _link(False, 1, OLD)]
+        for lost in ("link", "confirmation"):
+            with self.subTest(lost=lost):
+                searches = []
+
+                async def _async_send(action, searches=searches, lost=lost, **kwargs):
+                    if action == ManageAllLinkRecordAction.FIND_FIRST:
+                        searches.append(iter(links))
+                    link = next(searches[-1], None)
+                    is_lost = lost if len(searches) == 1 else None
+                    if link and is_lost != "link":
+                        manager._record_queue.put_nowait(link)
+                    if not link or is_lost == "confirmation":
+                        return ResponseStatus.FAILURE
+                    return ResponseStatus.SUCCESS
+
+                manager._find_cmd.async_send.side_effect = _async_send
+                with patch(f"{READER}.TIMEOUT", 0.01):
+                    find = manager.async_find(Address(OLD), 1)
+                    assert [rec async for rec in find if rec] == links
+
+    @async_case
+    async def test_links_of_another_search(self):
+        """Only links of the searched group and device are found."""
+        manager = self._manager()
+        links = [_link(True, 1, OLD), _link(False, 1, OLD)]
+        others = [_link(True, 1, NEW), _link(True, 2, OLD)]
+        answers = iter(links)
+
+        async def _async_send(**kwargs):
+            link = next(answers, None)
+            for record in (*others, link) if link else ():
+                manager._record_queue.put_nowait(record)
+            return ResponseStatus.SUCCESS if link else ResponseStatus.FAILURE
+
+        manager._find_cmd.async_send.side_effect = _async_send
+        find = manager.async_find(Address(OLD), 1)
+        assert [rec async for rec in find if rec] == links
+
+    @async_case
+    async def test_slow_caller(self):
+        """The timer of the search does not cancel the work of its caller."""
+        manager = self._manager()
+        links = [_link(True, 1, OLD), _link(False, 1, OLD)]
+        answers = iter(links)
+
+        async def _async_send(**kwargs):
+            manager._record_queue.put_nowait(next(answers))
+            return ResponseStatus.SUCCESS
+
+        manager._find_cmd.async_send.side_effect = _async_send
+        with patch(f"{READER}.TIMEOUT", 0.01):
+            find = manager.async_find(Address(OLD), 1)
+            for link in links:
+                assert await anext(find) == link
+                await asyncio.sleep(0.03)
 
 
 if __name__ == "__main__":
