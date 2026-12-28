@@ -385,8 +385,12 @@ class ALDBBase(ABC):
                 rec_to_write.changed_from = None
                 self._records[rec_to_write.mem_addr] = rec_to_write
                 success += 1
-                if self._dirty_records.get(dirty_addr) is rec:
+                newer = self._dirty_records.get(dirty_addr)
+                if newer is rec:
                     self._dirty_records.pop(dirty_addr)
+                elif newer and newer.changed_from:
+                    # Made during the write, so it started from the record before it
+                    newer.changed_from = rec_to_write
                 self._notify_change(rec_to_write)
             else:
                 failed[dirty_addr] = rec

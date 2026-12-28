@@ -137,6 +137,7 @@ class _FakeModem:
         self.searches = 0
         self.skip_find = None
         self.before_answer = None
+        self.during_write = None
         # A real reader that is replaced leaves its topic behind for other tests
         with patch("pyinsteon.aldb.modem_aldb.ImReadManager"):
             self.aldb = Hub(random_address(), 0x03, 0x33, 0xA5).aldb
@@ -171,6 +172,9 @@ class _FakeModem:
 
     async def async_send(self, action, controller, group, target, data1, **kwargs):
         """Delete, change or add a link like the modem does."""
+        during_write, self.during_write = self.during_write, None
+        if during_write:
+            during_write()
         found = self._find(target, group)
         if action == ManageAllLinkRecordAction.DELETE_FIRST:
             self.deletes += 1
@@ -1066,6 +1070,40 @@ class TestImWriteManagerStandardDeleteOne(unittest.TestCase):
                 assert (2, 0) in results
                 assert self._list_of(modem) == modem.all_data == []
                 assert not modem.aldb.pending_changes
+
+    @async_case
+    async def test_changes_during_a_write(self):
+        """A link that is changed or removed while it is written ends up right."""
+        for name, first, second, expected in (
+            ("data twice", {"data1": 8}, {"data1": 9}, {(True, 1, OLD, 9)}),
+            ("group twice", {"group": 8}, {"group": 9}, {(True, 9, OLD, 1)}),
+            ("data, group", {"data1": 8}, {"group": 9}, {(True, 9, OLD, 1)}),
+            ("group, data", {"group": 8}, {"data1": 9}, {(True, 1, OLD, 9)}),
+            ("data, remove", {"data1": 8}, None, set()),
+            ("group, remove", {"group": 8}, None, set()),
+            ("add, remove", None, None, set()),
+        ):
+            with self.subTest(name):
+                modem = await self._modem(CTRL)
+                aldb = modem.aldb
+
+                def _second(aldb=aldb, second=second):
+                    if second:
+                        aldb.modify(TOP, **second)
+                    else:
+                        aldb.remove(TOP)
+
+                modem.during_write = _second
+                if first:
+                    aldb.modify(TOP, **first)
+                else:
+                    aldb.add(1, OLD, controller=True, data1=8)
+                assert await aldb.async_write() == (1, 0)
+                assert len(aldb.pending_changes) == 1
+                assert await aldb.async_write() == (1, 0)
+                assert modem.content == expected
+                assert self._list_of(modem) == modem.all_data
+                assert not aldb.pending_changes
 
 
 class TestImReadManagerFind(unittest.TestCase):
