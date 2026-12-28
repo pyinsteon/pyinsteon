@@ -225,6 +225,17 @@ class TestImWriteManagerStandardChange(unittest.TestCase):
                         }
 
     @async_case
+    async def test_assigned_record(self):
+        """A record that is assigned to an address replaces the old link as well."""
+        for controller in (True, False):
+            with self.subTest(controller=controller):
+                modem = _FakeModem(_link(not controller, 2, OLD), _link(True, 5, OTHER))
+                await modem.aldb.async_load()
+                modem.aldb[TOP] = _link(controller, 2, OLD, 7)
+                assert await modem.aldb.async_write() == (1, 0)
+                assert modem.content == {(controller, 2, OLD, 7), (True, 5, OTHER, 0)}
+
+    @async_case
     async def test_old_link_is_gone(self):
         """Nothing is deleted if the modem no longer has the old link."""
         modem = _FakeModem(_link(True, 2, OLD), _link(True, 5, OTHER))

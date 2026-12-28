@@ -74,6 +74,7 @@ class ALDBBase(ABC):
             record.mem_addr = 0
         else:
             record.mem_addr = mem_addr
+            record.changed_from = self._records.get(mem_addr)
         self._dirty_records[mem_addr] = record
 
     def __repr__(self):
