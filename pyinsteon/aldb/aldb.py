@@ -39,7 +39,7 @@ class ALDB(ALDBBase):
     ):
         """Load the All-Link Database."""
         waited = self._load_lock.locked()
-        async with self._load_lock:
+        async with self._load_lock, self._write_lock:
             # A background load that lands behind a finished one is redundant.
             # A refresh is not; the caller asked for a fresh read.
             if waited and not refresh and self._status == ALDBStatus.LOADED:
@@ -52,9 +52,11 @@ class ALDB(ALDBBase):
             )
             # A refresh that dies partway must not replace the last good set
             if refresh and previous_records and status != ALDBStatus.LOADED:
+                pending = self._dirty_records
                 self.load_saved_records(
                     previous_status, previous_records, previous_mem_addr
                 )
+                self._dirty_records = pending
             return self._status
 
     async def _async_load(
@@ -77,7 +79,15 @@ class ALDB(ALDBBase):
         for phantom_addr in [addr for addr in self._records if addr > self._mem_addr]:
             self._records.pop(phantom_addr)
         if refresh:
+            # Failed changes were reported to the caller, the others are not sent yet
+            pending = {}
+            for addr, rec in self._dirty_records.items():
+                if self._failed_records.get(addr) is rec:
+                    self._dropped_records[addr] = rec
+                else:
+                    pending[addr] = rec
             self.clear()
+            self._dirty_records = pending
         else:
             # Pop any unused records to make sure we query them
             unused = list(self.find(in_use=False))

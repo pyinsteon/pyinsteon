@@ -50,7 +50,12 @@ class ALDBBase(ABC):
         self._read_manager = None
         self._write_manager = write_manager(self)
         self._dirty_records = {}
+        self._failed_records = {}
+        self._dropped_records = {}
+        self._writing_mem_addr = None
         self._load_lock = asyncio.Lock()
+        # Also held by a load, so that loads and writes take turns
+        self._write_lock = asyncio.Lock()
         subscribe_topic(self.update_version, f"{repr(self._address)}.{ENGINE_VERSION}")
 
     def __len__(self):
@@ -301,27 +306,35 @@ class ALDBBase(ABC):
         Returns the number of records written and the number not written. Once a
         device stops answering the remaining records are not sent. Records that
         are not written stay in `pending_changes`.
+
+        Only changes that are pending at the time of the call are written.
         """
-        if self._status == ALDBStatus.LOADING:
-            async with self._load_lock:
-                pass
+        pending = dict(self._dirty_records)
+        async with self._write_lock:
+            try:
+                return await self._async_write(pending, force)
+            finally:
+                self._writing_mem_addr = None
+
+    async def _async_write(self, pending, force) -> Tuple[int, int]:
+        """Write the pending records without reentrancy protection."""
         if not self.is_loaded and not force:
             _LOGGER.warning(
                 "ALDB of %s must be loaded before it can be written Status: %s",
                 self._address,
                 str(self._status),
             )
-            return 0, len(self._dirty_records)
+            return 0, len(pending)
         success = 0
         failed = {}
         # make sure to update existing records before adding new ones
-        dirty_addrs = sorted(self._dirty_records, reverse=True)
-        next_new_dirty = 0
         unanswered = 0
-        for dirty_addr in dirty_addrs:
-            try:
-                rec = self._dirty_records.pop(dirty_addr)
-            except KeyError:
+        for dirty_addr in sorted(pending, reverse=True):
+            rec = pending[dirty_addr]
+            # Cleared, replaced, written or dropped by a load since the call
+            if self._dirty_records.get(dirty_addr) is not rec:
+                if self._dropped_records.get(dirty_addr) is rec:
+                    failed[dirty_addr] = rec
                 continue
             rec_to_write = rec.copy()
             if rec.mem_addr == 0x0000:
@@ -338,6 +351,7 @@ class ALDBBase(ABC):
             ].is_exact_match(rec_to_write):
                 result = ResponseStatus.SUCCESS
             elif unanswered < MAX_UNANSWERED_WRITES:
+                self._writing_mem_addr = rec_to_write.mem_addr
                 try:
                     result = await self._write_manager.async_write(rec_to_write, force)
                 except ALDBWriteException:
@@ -365,22 +379,20 @@ class ALDBBase(ABC):
                     self._records[new_hwm_rec.mem_addr] = new_hwm_rec
                 self._records[rec_to_write.mem_addr] = rec_to_write
                 success += 1
+                if self._dirty_records.get(dirty_addr) is rec:
+                    self._dirty_records.pop(dirty_addr)
                 self._notify_change(rec_to_write)
             else:
-                if rec.mem_addr == 0x0000:
-                    next_new_dirty -= 1
-                    failed[next_new_dirty] = rec
-                else:
-                    failed[rec.mem_addr] = rec
+                failed[dirty_addr] = rec
 
-        self._dirty_records = failed
+        self._failed_records = failed
         if unanswered >= MAX_UNANSWERED_WRITES:
             _LOGGER.warning(
                 "Stopped writing the ALDB of %s: device unreachable, %d records not written",
                 self._address,
                 len(failed),
             )
-        return success, len(self._dirty_records)
+        return success, len(failed)
 
     def find(
         self,
@@ -583,7 +595,8 @@ class ALDBBase(ABC):
             is_controller=mod_rec.is_controller,
             in_use=True,
         ):
-            if rec.is_exact_match(mod_rec):
+            # A record that is being written is about to change
+            if rec.mem_addr != self._writing_mem_addr and rec.is_exact_match(mod_rec):
                 # No reason to do anything
                 return
             # Found a functionally same record (i.e. rec == mod_rec)

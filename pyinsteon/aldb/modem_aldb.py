@@ -53,7 +53,7 @@ class ModemALDB(ALDBBase):
             return None
 
         waited = self._load_lock.locked()
-        async with self._load_lock:
+        async with self._load_lock, self._write_lock:
             if waited and not refresh and self._status == ALDBStatus.LOADED:
                 return self._status
             previous_records = dict(self._records)
