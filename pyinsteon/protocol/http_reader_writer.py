@@ -31,9 +31,9 @@ def _log_error(status):
 class HttpReaderWriter:
     """HTTP reader and writer."""
 
-    def __init__(self, auth):
+    def __init__(self, headers):
         """Init the HttpReaderWriter class."""
-        self._auth = auth
+        self._headers = headers
         self._last_read = asyncio.Queue()
         self._read_write_lock = asyncio.Lock()
 
@@ -43,7 +43,7 @@ class HttpReaderWriter:
             async with self._read_write_lock:
                 await asyncio.sleep(PRIOR_CONN_CLOSE_PAUSE)
                 async with ClientSession(
-                    auth=self._auth, timeout=SESSION_TIMEOUT
+                    headers=self._headers, timeout=SESSION_TIMEOUT
                 ) as session:
                     async with session.get(url) as response:
                         if response:
@@ -63,7 +63,7 @@ class HttpReaderWriter:
             async with self._read_write_lock:
                 await asyncio.sleep(PRIOR_CONN_CLOSE_PAUSE)
                 async with ClientSession(
-                    auth=self._auth, timeout=SESSION_TIMEOUT
+                    headers=self._headers, timeout=SESSION_TIMEOUT
                 ) as session:
                     async with session.get(url) as response:
                         if response.status == 200:
@@ -92,7 +92,7 @@ class HttpReaderWriter:
         try:
             async with self._read_write_lock:
                 async with ClientSession(
-                    auth=self._auth, timeout=SESSION_TIMEOUT
+                    headers=self._headers, timeout=SESSION_TIMEOUT
                 ) as session:
                     async with session.post(url) as response:
                         return_status = response.status

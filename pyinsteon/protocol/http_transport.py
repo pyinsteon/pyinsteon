@@ -1,10 +1,9 @@
 """HTTP Transport  for asyncio."""
 
 import asyncio
+import base64
 from binascii import Error, Incomplete, unhexlify
 import logging
-
-import aiohttp
 
 from .http_reader_writer import HttpReaderWriter
 from .hub_connection_exception import HubConnectionException
@@ -14,6 +13,16 @@ _LOGGER = logging.getLogger(__name__)
 READ_WAIT = 0.5
 SESSION_RETRIES = 30
 RECONNECT_WAIT = 7
+
+
+def basic_auth_header(username, password):
+    """Return the value of an HTTP Basic Authorization header.
+
+    aiohttp 3.14 deprecates aiohttp.BasicAuth and the auth argument, so the
+    header is built here instead, which also works on older aiohttp releases.
+    """
+    credentials = f"{username}:{password}".encode("latin1")
+    return "Basic " + base64.b64encode(credentials).decode("ascii")
 
 
 async def async_connect_http(host, username, password, protocol, port=None):
@@ -55,8 +64,9 @@ class HttpTransport(asyncio.Transport):
         self._protocol = protocol
         self._host = host
         self._port = port
-        self._auth = aiohttp.BasicAuth(username, password)
-        self._reader_writer = HttpReaderWriter(self._auth)
+        self._reader_writer = HttpReaderWriter(
+            {"Authorization": basic_auth_header(username, password)}
+        )
 
         self._closing = False
         self._reader_lock = asyncio.Lock()

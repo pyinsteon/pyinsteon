@@ -4,6 +4,10 @@ import asyncio
 from binascii import unhexlify
 from unittest import TestCase
 from unittest.mock import patch
+import warnings
+
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 import pyinsteon
 from pyinsteon.protocol.http_transport import HttpTransport, async_connect_http
@@ -406,3 +410,34 @@ class TestHttpTransport(TestCase):
             MockHttpReaderWriter.status = 200
             await asyncio.sleep(0.3)
             assert transport.last_msg == unhexlify(msg_hex)
+
+
+class TestHttpTransportAuth(TestCase):
+    """Test how the HTTP Transport sends the Hub credentials."""
+
+    @async_case
+    async def test_basic_auth_header(self):
+        """Test the credentials are sent without aiohttp deprecation warnings."""
+        received = []
+
+        async def handler(request):
+            received.append(request.headers.get("Authorization"))
+            return web.Response(text="<response><BS>00</BS></response>")
+
+        app = web.Application()
+        app.router.add_get("/buffstatus.xml", handler)
+        app.router.add_post("/3", handler)
+        async with TestServer(app, host="127.0.0.1") as server:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", DeprecationWarning)
+                transport = HttpTransport(
+                    protocol=MockProtocol(),
+                    host="127.0.0.1",
+                    port=server.port,
+                    username="user",
+                    password="pass",
+                )
+                assert await transport.async_test_connection()
+                await transport.async_write(bytes([0x02, 0x60]))
+
+        assert received == ["Basic dXNlcjpwYXNz"] * 2
