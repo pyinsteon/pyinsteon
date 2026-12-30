@@ -7,7 +7,7 @@ from typing import ValuesView
 import async_timeout
 
 from ..address import Address
-from ..constants import AllLinkMode, DeviceAction
+from ..constants import AllLinkMode, DeviceAction, ResponseStatus
 from ..device_types.device_base import Device
 from ..device_types.modem_base import ModemBase
 from ..device_types.x10_base import X10DeviceBase
@@ -25,6 +25,8 @@ from .utils import create_device, create_x10_device
 
 DEVICE_INFO_FILE = "insteon_devices.json"
 _LOGGER = logging.getLogger(__name__)
+# Battery devices queue their reads until they wake up
+_INSPECTION_OK = (ResponseStatus.SUCCESS, ResponseStatus.RUN_ON_WAKE)
 _DEVICE_LOGGERS = []
 
 
@@ -147,9 +149,23 @@ class DeviceManager(SubscriberBase):
 
     async def async_inspect_device(self, device: Device):
         """Inspect the properties of the devices."""
-        await device.async_read_config()
+        result = await device.async_read_config()
+        if result not in _INSPECTION_OK:
+            _LOGGER.warning(
+                "Could not read the configuration of device %s: %s "
+                "(link database: %s)",
+                str(device.address),
+                str(result),
+                str(device.aldb.status),
+            )
         await self.modem.aldb.async_load()
-        await device.async_add_default_links()
+        result = await device.async_add_default_links()
+        if result not in _INSPECTION_OK:
+            _LOGGER.warning(
+                "Could not add the default links of device %s: %s",
+                str(device.address),
+                str(result),
+            )
 
     async def _async_ensure_inspect_devices(self):
         """Insepct the properties of the device who's insepection was delayed earlier."""
