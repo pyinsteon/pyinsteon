@@ -364,6 +364,14 @@ class DeviceManager(SubscriberBase):
             and device.subcat == device_id.subcat
             and device.firmware == device_id.firmware
         ):
+            # Linking a known device again usually means it was reset or
+            # replaced, so what was read from it before may be out of date.
+            # Check the type: DeviceAction.ADDED equals AllLinkMode.RESPONDER.
+            if isinstance(link_mode, AllLinkMode) and link_mode in (
+                AllLinkMode.CONTROLLER,
+                AllLinkMode.RESPONDER,
+            ):
+                await self._async_inspect_linked_device(device)
             return
 
         if link_mode == AllLinkMode.DELETE:
@@ -381,15 +389,21 @@ class DeviceManager(SubscriberBase):
 
             device = create_device(device_id)
             self[device_id.address] = device
-            if device_id.cat != 0x03:
-                if self._delay_device_inspection:
-                    self._to_be_inspected.append(device)
-                else:
-                    await self.async_inspect_device(device)
+            await self._async_inspect_linked_device(device)
             _LOGGER.debug("Device %s added", str(device.address))
             _DEVICE_LOGGERS.append(
                 logging.getLogger(f"pyinsteon.{device_id.address.id}")
             )
+
+    async def _async_inspect_linked_device(self, device: Device):
+        """Inspect a device that was linked, now or once linking ends."""
+        if device.cat == 0x03:
+            return
+        if self._delay_device_inspection:
+            if device not in self._to_be_inspected:
+                self._to_be_inspected.append(device)
+        else:
+            await self.async_inspect_device(device)
 
     async def _async_remove_all_device_links(self, address: Address):
         """Remove all ALDB records from the device to the modem.
