@@ -96,7 +96,7 @@ class DeviceManager(SubscriberBase):
     def pop(self, address):
         """Remove a device from the device list."""
         try:
-            address = Address(Address)
+            address = Address(address)
         except ValueError:
             address = X10Address(address)
         self._devices.pop(address)
