@@ -179,6 +179,11 @@ class DimmableLightingControl_SwitchLinc01(DimmableLightingControl_SwitchLincBas
             self._add_property(LED_DIMMING, 9, 7)
         else:
             self._add_property(LED_DIMMING, 3, 3)
+        if self._subcat == 0x19 and self._firmware < 0x41:
+            # Older 2476D firmware accepts these flags but ignores them: the
+            # LED can't be turned off and there is no key beep.
+            self._remove_operating_flag(LED_OFF)
+            self._remove_operating_flag(KEY_BEEP_ON)
 
 
 class DimmableLightingControl_SwitchLinc02(DimmableLightingControl_SwitchLincBase):
