@@ -164,3 +164,16 @@ class TestThermostatStatusManager(TestCase):
         await asyncio.sleep(0.1)
         assert status_receved
         assert set_point_received
+
+    @async_case
+    async def test_unsubscribe(self):
+        """Status and set point listeners can be unsubscribed."""
+        manager = GetThermostatStatus(random_address())
+
+        def listener(**kwargs):
+            """Do nothing."""
+
+        manager.subscribe_status(listener, force_strong_ref=True)
+        manager.unsubscribe_status(listener)
+        manager.subscribe_set_point(listener, force_strong_ref=True)
+        manager.unsubscribe_set_point(listener)

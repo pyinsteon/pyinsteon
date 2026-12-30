@@ -32,6 +32,8 @@ class SubscriberBase(ABC):
     def unsubscribe(self, callback):
         """Unsubscribe to the event."""
         unsubscribe_topic(callback, self._subscriber_topic)
+        if callback in self._subscribers:
+            self._subscribers.remove(callback)
 
     def _call_subscribers(self, **kwargs):
         """Call subscribers to the event."""
