@@ -2,8 +2,6 @@
 
 import asyncio
 
-import async_timeout
-
 from ..address import Address
 from ..constants import ResponseStatus
 from ..handlers.from_device.ext_get_response import ExtendedGetResponseHandler
@@ -63,7 +61,7 @@ class ExtenededGetManager(SubscriberBase):
             if response == ResponseStatus.SUCCESS:
                 response = ResponseStatus.DEVICE_UNRESPONSIVE
                 try:
-                    async with async_timeout.timeout(WAIT_RESPONSE):
+                    async with asyncio.timeout(WAIT_RESPONSE):
                         return await self._response_queue.get()
                 except asyncio.TimeoutError:
                     pass

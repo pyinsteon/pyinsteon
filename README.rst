@@ -22,7 +22,7 @@ should be usable for other applications as well.
 Requirements
 ------------
 
--  Python 3.9, 3.10, 3.11 or 3.12
+-  Python 3.11 or later
 -  Posix or Windows based system
 -  Some form of Insteon PLM or Hub
 -  At least one Insteon device

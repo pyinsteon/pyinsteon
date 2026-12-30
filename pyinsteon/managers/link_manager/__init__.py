@@ -6,8 +6,6 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, List, Union
 
-import async_timeout
-
 from ...address import Address
 from ...aldb.aldb_record import ALDBRecord
 from ...aldb.no_aldb import NoALDB
@@ -55,7 +53,7 @@ async def _get_engine_version(address: Address):
         retries -= 1
     if response == ResponseStatus.SUCCESS:
         try:
-            async with async_timeout.timeout(2):
+            async with asyncio.timeout(2):
                 return await _engine_version_queue.get()
         except asyncio.TimeoutError:
             pass

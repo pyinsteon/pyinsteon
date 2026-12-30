@@ -3,8 +3,6 @@
 import asyncio
 import logging
 
-import async_timeout
-
 from .. import pub
 from ..address import Address
 from ..aldb.aldb_record import ALDBRecord
@@ -65,7 +63,7 @@ class ImReadManager:
 
         if response == ResponseStatus.SUCCESS:
             try:
-                async with async_timeout.timeout(TIMEOUT):
+                async with asyncio.timeout(TIMEOUT):
                     return await self._record_queue.get()
             except asyncio.TimeoutError:
                 pass
@@ -82,7 +80,7 @@ class ImReadManager:
 
             if result == ResponseStatus.SUCCESS:
                 try:
-                    async with async_timeout.timeout(TIMEOUT):
+                    async with asyncio.timeout(TIMEOUT):
                         yield await self._record_queue.get()
                 except asyncio.TimeoutError:
                     pass
@@ -118,7 +116,7 @@ class ImReadManager:
     async def _async_next_record(self, mem_addr: int) -> ALDBRecord:
         """Return the queued record for mem_addr, discarding any other."""
         try:
-            async with async_timeout.timeout(TIMEOUT):
+            async with asyncio.timeout(TIMEOUT):
                 while True:
                     record = await self._record_queue.get()
                     if record.mem_addr == mem_addr:
@@ -185,7 +183,7 @@ class ImReadManager:
             )
             if response == ResponseStatus.SUCCESS:
                 try:
-                    async with async_timeout.timeout(TIMEOUT):
+                    async with asyncio.timeout(TIMEOUT):
                         return await self._record_queue.get()
                 except asyncio.TimeoutError:
                     pass
@@ -271,7 +269,7 @@ class ImReadManager:
             )
             if response == ResponseStatus.SUCCESS:
                 try:
-                    async with async_timeout.timeout(TIMEOUT):
+                    async with asyncio.timeout(TIMEOUT):
                         yield await self._record_queue.get()
                 except asyncio.TimeoutError:
                     retries -= 1

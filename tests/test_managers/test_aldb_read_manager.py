@@ -4,8 +4,6 @@ import asyncio
 from random import randint
 import unittest
 
-import async_timeout
-
 from unittest.mock import patch
 
 from pyinsteon.address import Address
@@ -311,7 +309,7 @@ class TestAldbReadManager(unittest.TestCase):
 
         send_topics(topic_items)
         with self.assertLogs(aldb_read_manager.__name__, level="ERROR") as logs:
-            async with async_timeout.timeout(3):
+            async with asyncio.timeout(3):
                 try:
                     async for _ in mgr.async_read():
                         assert False
@@ -355,7 +353,7 @@ class TestAldbReadManager(unittest.TestCase):
         send_topics([ack_topic_item, dir_nak_topic_item])
 
         with self.assertLogs(aldb_read_manager.__name__, level="ERROR") as logs:
-            async with async_timeout.timeout(3):
+            async with asyncio.timeout(3):
                 try:
                     async for _ in mgr.async_read(mem_addr=mem_addr, num_recs=1):
                         assert False
@@ -403,7 +401,7 @@ class TestAldbReadManager(unittest.TestCase):
         send_topics([ack_topic, nak_response_topic])
 
         with self.assertLogs(aldb_read_manager.__name__, level="ERROR") as logs:
-            async with async_timeout.timeout(3):
+            async with asyncio.timeout(3):
                 try:
                     async for _ in mgr.async_read(
                         mem_addr=record.mem_addr,
@@ -442,7 +440,7 @@ class TestAldbReadManager(unittest.TestCase):
 
         mgr._read_handler.async_send = _send
         with patch.object(aldb_read_manager, "TIMER_RECORD", 0.1):
-            async with async_timeout.timeout(10):
+            async with asyncio.timeout(10):
                 record = await mgr._read_one(0x0FFF)
 
         assert record is None

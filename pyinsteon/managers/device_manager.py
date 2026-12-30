@@ -4,8 +4,6 @@ import asyncio
 import logging
 from typing import ValuesView
 
-import async_timeout
-
 from ..address import Address
 from ..constants import AllLinkMode, DeviceAction
 from ..device_types.device_base import Device
@@ -210,7 +208,7 @@ class DeviceManager(SubscriberBase):
                 )
                 # Make sure we don't try to put the same address in linking mode again if multiple is True
                 address = None
-                async with async_timeout.timeout(3 * 60):
+                async with asyncio.timeout(3 * 60):
                     linked_address = await self._linked_device.get()
                     link_next = multiple and linked_address
                     yield linked_address
