@@ -5,8 +5,6 @@ from binascii import unhexlify
 from collections import namedtuple
 import logging
 
-import async_timeout
-
 from .. import pub
 from ..address import Address
 from ..constants import AllLinkMode, DeviceAction, ResponseStatus
@@ -175,7 +173,7 @@ class DeviceIdManager(SubscriberBase):
                 response = await id_handler.async_send()
                 if response == ResponseStatus.SUCCESS:
                     try:
-                        async with async_timeout.timeout(RETRY_PAUSE):
+                        async with asyncio.timeout(RETRY_PAUSE):
                             return await received_queue.get()
                     except asyncio.TimeoutError:
                         pass

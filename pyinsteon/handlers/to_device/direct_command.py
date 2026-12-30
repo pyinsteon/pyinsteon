@@ -3,8 +3,6 @@
 from abc import ABCMeta
 import asyncio
 
-import async_timeout
-
 from .. import ack_handler, direct_ack_handler, direct_nak_handler, nak_handler
 from ...constants import MessageFlagType, ResponseStatus
 from ...managers.device_health import get_health
@@ -34,7 +32,7 @@ class DirectCommandHandlerBase(OutboundHandlerBase):
         ack_response = await super().async_send(address=self._address, **kwargs)
         if ack_response == ResponseStatus.SUCCESS:
             try:
-                async with async_timeout.timeout(TIMEOUT + 0.1):
+                async with asyncio.timeout(TIMEOUT + 0.1):
                     response = await self._message_response.get()
                     if response != ResponseStatus.DEVICE_UNRESPONSIVE:
                         # A response proves the device is alive but says nothing
@@ -52,7 +50,7 @@ class DirectCommandHandlerBase(OutboundHandlerBase):
         """Handle Direct Command ACK message."""
         await self._async_handle_ack()
         try:
-            async with async_timeout.timeout(TIMEOUT):
+            async with asyncio.timeout(TIMEOUT):
                 async with self._response_lock:
                     direct_response = await self._direct_response.get()
                     await self._message_response.put(direct_response)

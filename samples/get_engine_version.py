@@ -2,7 +2,6 @@
 
 import asyncio
 
-import async_timeout
 import utils
 
 from pyinsteon import async_close, async_connect
@@ -68,7 +67,7 @@ async def do_run():
         version = EngineVersion.UNKNOWN
         if response == ResponseStatus.SUCCESS:
             try:
-                async with async_timeout.timeout(1):
+                async with asyncio.timeout(1):
                     version = await _engine_version_queue.get()
             except asyncio.TimeoutError:
                 pass

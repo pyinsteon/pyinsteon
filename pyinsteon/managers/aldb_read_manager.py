@@ -3,8 +3,6 @@
 import asyncio
 import logging
 
-import async_timeout
-
 from ..address import Address
 from ..aldb.aldb_record import ALDBRecord
 from ..constants import ALDBStatus, ReadWriteMode, ResponseStatus
@@ -149,7 +147,7 @@ class ALDBReadManager:
     async def _async_matching_record(self, mem_addr):
         """Return the queued record for mem_addr, discarding any other."""
         try:
-            async with async_timeout.timeout(TIMER_RECORD):
+            async with asyncio.timeout(TIMER_RECORD):
                 while True:
                     record = await self._record_queue.get()
                     if record is None:
@@ -220,7 +218,7 @@ class ALDBReadManager:
             result = await self._peek_manager.async_peek(mem_addr)
             if result == ResponseStatus.SUCCESS:
                 try:
-                    async with async_timeout.timeout(timeout):
+                    async with asyncio.timeout(timeout):
                         peek_addr, value = await self._peek_bytes_received.get()
                         if mem_addr == peek_addr:
                             _LOGGER.debug(
@@ -276,7 +274,7 @@ class ALDBReadManager:
                 return
             try:
                 while self._continue:
-                    async with async_timeout.timeout(TIMER_RECORD):
+                    async with asyncio.timeout(TIMER_RECORD):
                         record: ALDBRecord = await self._record_queue.get()
                         if record is None:
                             _LOGGER.debug("_read_all completed")

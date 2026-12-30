@@ -4,8 +4,6 @@ from abc import ABCMeta
 import asyncio
 import logging
 
-import async_timeout
-
 from ..constants import ResponseStatus
 from ..utils import build_topic, publish_topic
 from .inbound_base import InboundHandlerBase
@@ -57,7 +55,7 @@ class OutboundHandlerBase(InboundHandlerBase):
             publish_topic(self._send_topic, **self._kwargs)
 
             try:
-                async with async_timeout.timeout(MSG_TIME):
+                async with asyncio.timeout(MSG_TIME):
                     return await self._message_response.get()
             except asyncio.TimeoutError:
                 # Send a FAILURE message if this is running more than 180 seconds
