@@ -40,13 +40,28 @@ class WetDryManager(SubscriberBase):
         self.subscribe_wet(callback)
         self.subscribe_dry(callback)
 
+    def unsubscribe(self, callback):
+        """Unsubscribe from the event."""
+        if callback in self._subscribers:
+            self._subscribers.remove(callback)
+        self.unsubscribe_wet(callback)
+        self.unsubscribe_dry(callback)
+
     def subscribe_dry(self, callback):
         """Subscribe to dry events."""
         self._dry_events.subscribe(callback)
 
+    def unsubscribe_dry(self, callback):
+        """Unsubscribe from dry events."""
+        self._dry_events.unsubscribe(callback)
+
     def subscribe_wet(self, callback):
         """Subscribe to wet events."""
         self._wet_events.subscribe(callback)
+
+    def unsubscribe_wet(self, callback):
+        """Unsubscribe from wet events."""
+        self._wet_events.unsubscribe(callback)
 
     def _dry(self, on_level):
         """Dry event received."""

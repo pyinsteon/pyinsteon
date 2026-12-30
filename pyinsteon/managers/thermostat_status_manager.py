@@ -87,7 +87,7 @@ class GetThermostatStatus:
         """Unsubscribe to status updates."""
         unsubscribe_topic(listener=listener, topic_name=self._status_received_topic)
         if listener in self._status_listeners:
-            self._status_listeners.pop(listener)
+            self._status_listeners.remove(listener)
 
     def subscribe_set_point(self, listener, force_strong_ref=False):
         """Subscribe to set point updates."""
@@ -99,7 +99,7 @@ class GetThermostatStatus:
         """Unsubscribe to set point updates."""
         unsubscribe_topic(listener=listener, topic_name=self._set_point_received_topic)
         if listener in self._set_point_listeners:
-            self._set_point_listeners.pop(listener)
+            self._set_point_listeners.remove(listener)
 
     async def _status(self):
         """Send the status command and call set point command."""
