@@ -638,7 +638,7 @@ class DimmableLightingControl_KeypadLinc(DimmableLightingControl):
             elif on_level and button in turns_off:
                 state.value = 0
             elif button in turns_on:
-                state.value = on_level
+                state.set_value(on_level)
 
     def _button_load_level(self, group, on_level):
         """Return the load level after a button with the load in its on mask changes."""

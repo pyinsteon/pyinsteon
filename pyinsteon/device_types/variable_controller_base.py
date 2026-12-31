@@ -1,5 +1,7 @@
 """Dimmable Lighting Control Devices (CATEGORY 0x01)."""
 
+from ..config import ON_LEVEL, RESUME_DIM_ON
+from ..constants import DeviceCategory
 from ..default_link import DefaultLink
 from ..events import OFF_EVENT, OFF_FAST_EVENT, ON_EVENT, ON_FAST_EVENT, Event
 from ..groups import DIMMABLE_LIGHT
@@ -56,9 +58,28 @@ class VariableControllerBase(Device):
         for group in self._buttons:
             if self._managers.get(group) is None:
                 self._managers[group] = {}
-            self._managers[group][ON_LEVEL_MANAGER] = OnLevelManager(
-                self._address, group
+            is_load = (
+                group == 1 and self.cat == DeviceCategory.DIMMABLE_LIGHTING_CONTROL
             )
+            self._managers[group][ON_LEVEL_MANAGER] = OnLevelManager(
+                self._address,
+                group,
+                get_local_level=self._local_on_level if is_load else None,
+            )
+
+    def _local_on_level(self):
+        """Read the paddle preset at broadcast time, after settings may have loaded."""
+        resume = self._operating_flags.get(RESUME_DIM_ON)
+        if not self._groups[1].is_dimmable or (resume and resume.value):
+            return None
+        preset = self._properties.get(ON_LEVEL)
+        if not preset or not preset.is_loaded:
+            return None
+        # Tapping on while already at the preset brightens to full, and the
+        # dimmer sends the same ON without a level.
+        if preset.value and self._groups[1].value == preset.value:
+            return None
+        return preset.value
 
     def _register_groups(self):
         super()._register_groups()
