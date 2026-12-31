@@ -54,6 +54,18 @@ class TestDimmableLIghtingControl(unittest.TestCase):
         assert device.groups[1].value == 255
 
     @async_case
+    async def test_second_paddle_tap(self):
+        """A tap at the preset goes to full; any other tap goes to the preset."""
+        device = DimmableLightingControl_SwitchLincBase(Address("123456"), 1, 1)
+        device.properties[ON_LEVEL].set_value(26)
+        handler = device._managers[1][ON_LEVEL_MANAGER]._on_handler
+        for start, expected in ((0, 26), (26, 255), (255, 26), (100, 26)):
+            with self.subTest(start=start):
+                device.groups[1].value = start
+                handler._handle_message_received(0x11, 0, Address("000001"), None, 3)
+                assert device.groups[1].value == expected
+
+    @async_case
     async def test_keypad_paddle_on(self):
         """The load uses its preset, but a following keypad button is binary."""
         keypad = DimmableLightingControl_KeypadLinc_8(Address("123458"), 1, 9)

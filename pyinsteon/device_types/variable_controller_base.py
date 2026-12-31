@@ -73,7 +73,13 @@ class VariableControllerBase(Device):
         if not self._groups[1].is_dimmable or (resume and resume.value):
             return None
         preset = self._properties.get(ON_LEVEL)
-        return preset.value if preset and preset.is_loaded else None
+        if not preset or not preset.is_loaded:
+            return None
+        # Tapping on while already at the preset brightens to full, and the
+        # dimmer sends the same ON without a level.
+        if preset.value and self._groups[1].value == preset.value:
+            return None
+        return preset.value
 
     def _register_groups(self):
         super()._register_groups()
